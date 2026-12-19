@@ -1,11 +1,12 @@
 """Guangyan render pipeline. Only rendered copies are ever written."""
 
 from pathlib import Path
-import io, os, tempfile, json, errno, shutil
+import io, os, tempfile, json
 from PIL import Image, ImageCms, ImageOps
 import cv2 as cv
 import numpy as np
-import geometry, skin, filters, layout, collage
+import geometry, skin, filters, layout, collage, profiles
+from export_copy import save_copy
 
 cv.setNumThreads(3)
 SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
@@ -25,6 +26,7 @@ NATURAL = dict(
 )
 PRESETS = {
     "自然精修": NATURAL,
+    "下颌清晰": dict(double_chin=48, jaw_lift=16, slim=9),
     "原生肌理": dict(
         smooth=15, even_skin=15, texture=11, matte=20, blemish=25, de_red=14, wrinkle=12
     ),
@@ -199,43 +201,9 @@ def render(rgb, analysis, settings):
         )
     image = geometry.apply(image, faces, poses, p)
     image = filters.apply(image, p)
+    image = profiles.apply(image, p)
     image = brush(image, rgb, p.get("strokes"))
     return np.ascontiguousarray(collage.apply(layout.apply(image, p), p))
-
-
-def save_copy(image, source):
-    source = Path(source)
-    stem = source.stem
-    while len(os.fsencode(stem)) > 200:
-        stem = stem[:-1]
-    # Link only a fully written file, without replacing anything (including symlinks).
-    with tempfile.NamedTemporaryFile(dir=source.parent, suffix=".part") as f:
-        Image.fromarray(image).save(f, format="PNG", icc_profile=SRGB.tobytes(), compress_level=3)
-        f.flush()
-        for i in range(1, 10000):
-            path = source.with_name(stem + "-光颜" + ("" if i == 1 else f"-{i}") + ".png")
-            try:
-                os.link(f.name, path)
-            except FileExistsError:
-                continue
-            except OSError as exc:
-                # Removable FAT/exFAT media may lack hard links. Reserve an
-                # exclusive destination instead of replacing any existing path.
-                if exc.errno not in (errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP, errno.EXDEV):
-                    raise
-                try:
-                    dest = path.open("xb")
-                except FileExistsError:
-                    continue
-                try:
-                    with dest:
-                        f.seek(0)
-                        shutil.copyfileobj(f, dest, length=1024 * 1024)
-                except BaseException:
-                    path.unlink(missing_ok=True)
-                    raise
-            return path
-    raise FileExistsError("请清理重名副本")
 
 
 def write_json(path, data):

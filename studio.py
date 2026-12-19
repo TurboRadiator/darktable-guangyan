@@ -2,9 +2,11 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from pathlib import Path
 import json, time, traceback
 from canvas import Gtk, Gdk, GLib, Canvas, pixbuf
 import engine as E
+import profiles
 from engine import skin, filters, geometry, layout, collage
 from vision import scaled
 
@@ -12,6 +14,7 @@ GROUPS = {
     "一键预设": [],
     **skin.GROUPS,
     **geometry.GROUPS,
+    "胶片与相机": [("lut_strength", "模拟强度", 0, 100, 100)],
     "滤镜": [("strength", "滤镜强度", 0, 100, 80)],
     **filters.GROUPS,
     "局部画笔": [],
@@ -22,7 +25,7 @@ CHOICES = {**layout.CHOICES, **collage.CHOICES}
 DEFAULTS = {k: d for rows in GROUPS.values() for k, _, _, _, d in rows}
 assert len(DEFAULTS) == sum(map(len, GROUPS.values()))
 NAV = [
-    ("快速开始", ["一键预设", "滤镜", "局部画笔"]),
+    ("快速开始", ["一键预设", "胶片与相机", "滤镜", "局部画笔"]),
     ("人像精修", skin.GROUPS),
     ("塑形与体态", geometry.GROUPS),
     ("色彩与光影", filters.GROUPS),
@@ -99,6 +102,7 @@ class Studio:
         self.rgb, self.a, self.prefs, self.count = rgb, analysis, prefs, count
         self.result = None
         self.params = dict(E.NATURAL) if analysis.faces else {}
+        self.output = {"fmt": "png", "quality": 95, "metadata": True}
         self.history = []
         self.future = []
         self.last = (None, 0)
@@ -143,6 +147,9 @@ class Studio:
         bar.add(self.undo_b)
         bar.add(self.redo_b)
         bar.add(button("全部重置", lambda: self.replace({})))
+        self.export_button = button("PNG  ▾", self.options)
+        self.export_button.set_tooltip_text("选择 JPG、TIFF 或 PNG，设置质量与原片元数据")
+        bar.add(self.export_button)
         bar.add(button("取消", self.window.destroy))
         self.commit = button(
             "保存副本" if count == 1 else f"同步保存 {count} 张", self.accept, "go"
@@ -208,6 +215,41 @@ class Studio:
         self.build()
         self.window.show_all()
         self.schedule()
+
+    def options(self):
+        dlg = Gtk.Dialog(title="保存副本", transient_for=self.window, modal=True)
+        dlg.add_buttons("取消", Gtk.ResponseType.CANCEL, "确定", Gtk.ResponseType.OK)
+        pane = box(True, 12, 18)
+        dlg.get_content_area().add(pane)
+        pane.add(label("输出格式  ·  sRGB  /  8 位", "head"))
+        formats = ["png", "jpg", "tiff"]
+        quality = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 60, 100, 1)
+        quality.set_value(self.output["quality"])
+        quality.set_digits(0)
+        idx = formats.index(self.output["fmt"])
+        fmt = combo(
+            ["PNG  ·  无损", "JPG  ·  4:4:4", "TIFF  ·  无损"],
+            idx,
+            lambda i: quality.set_sensitive(i == 1),
+        )
+        quality.set_sensitive(idx == 1)
+        pane.add(fmt)
+        pane.add(label("JPG 质量"))
+        pane.add(quality)
+        meta = Gtk.CheckButton(label="保留原片元数据（含 GPS 位置）")
+        meta.set_active(self.output["metadata"])
+        pane.add(meta)
+        pane.add(label("公开分享前可关闭此项，避免泄露位置和设备信息。", "note"))
+        pane.add(label("保留兼容的相机、镜头、曝光、时间和版权等字段。", "note"))
+        pane.add(label("副本与原片同目录，重名时自动编号。", "note"))
+        dlg.show_all()
+        if dlg.run() == Gtk.ResponseType.OK:
+            target = formats[fmt.get_active()]
+            self.output = dict(
+                fmt=target, quality=round(quality.get_value()), metadata=meta.get_active()
+            )
+            self.export_button.set_label(target.upper() + "  ▾")
+        dlg.destroy()
 
     def before(self, flag):
         self.canvas.original = flag
@@ -314,6 +356,8 @@ class Studio:
             {
                 "一键预设": list(self.params),
                 "滤镜": ["look"],
+                "胶片与相机": ["profile", "cube_path"],
+                "面部重塑": ["protect_bg"],
                 "文字与贴纸": ["sticker", "caption"],
                 "换背景与追色": ["palette", "background"],
                 "局部画笔": ["strokes"],
@@ -333,7 +377,8 @@ class Studio:
         style = {
             k: v
             for k, v in self.params.items()
-            if k not in ("target", "strokes", "sticker", "background", "caption", "tiles")
+            if k
+            not in ("target", "strokes", "sticker", "background", "caption", "tiles", "cube_path")
         }
         if style.get("backdrop") == 5:
             style.pop("backdrop")
@@ -345,7 +390,7 @@ class Studio:
 
     def load_style(self):
         try:
-            self.apply_style(json.loads(self.prefs.read_text()))
+            self.apply_style(json.loads(self.prefs.read_text(encoding="utf-8")))
         except (ValueError, OSError):
             self.status.set_text("请先保存个人配方")
 
@@ -376,6 +421,104 @@ class Studio:
                 self.replace(p)
             except Exception as e:
                 self.status.set_text(str(e))
+
+    def choose_profile(self, key="", path=""):
+        update = {k: v for k, v in self.params.items() if k not in ("cube_path", "profile")}
+        if path:
+            update["cube_path"] = path
+            # An exported cube already contains its original strength.
+            update["lut_strength"] = 100
+        elif key:
+            update["profile"] = key
+        self.replace(update)
+
+    def cube_dialog(self, save=False):
+        action = Gtk.FileChooserAction.SAVE if save else Gtk.FileChooserAction.OPEN
+        dlg = Gtk.FileChooserDialog(
+            title="导出 sRGB 3D LUT" if save else "导入 sRGB 3D LUT",
+            transient_for=self.window,
+            action=action,
+        )
+        dlg.add_buttons(
+            "取消", Gtk.ResponseType.CANCEL, "导出" if save else "导入", Gtk.ResponseType.OK
+        )
+        filetype = Gtk.FileFilter()
+        filetype.set_name("3D LUT · .cube")
+        filetype.add_pattern("*.cube")
+        filetype.add_pattern("*.CUBE")
+        filetype.add_pattern("*.Cube")
+        dlg.add_filter(filetype)
+        if save:
+            dlg.set_current_name("Guangyan-" + (self.params.get("profile") or "sRGB") + ".cube")
+            dlg.set_do_overwrite_confirmation(True)
+        filename = dlg.get_filename() if dlg.run() == Gtk.ResponseType.OK else None
+        dlg.destroy()
+        if not filename:
+            return
+        try:
+            path = Path(filename)
+            if save:
+                # GTK confirmed overwrites for the selected name only.
+                if path.suffix.lower() != ".cube":
+                    path = Path(filename + ".cube")
+                    if path.exists():
+                        raise ValueError("同名 .cube 已存在，请选择新名称")
+                profiles.export(path, self.params)
+                self.status.set_text("已导出 " + path.name)
+            else:
+                profiles.table({"cube_path": filename})
+                self.choose_profile(path=filename)
+        except Exception as e:
+            self.status.set_text(str(e))
+            self.status.set_tooltip_text(str(e))
+
+    def profile_panel(self):
+        p = self.params
+        active = p.get("profile", "")
+        external = p.get("cube_path")
+        row = box()
+        row.pack_start(button("导入 .cube", self.cube_dialog), True, True, 0)
+        save = button("导出 .cube", lambda: self.cube_dialog(True))
+        save.set_sensitive(bool(active or external))
+        row.pack_start(save, True, True, 0)
+        self.panel.add(row)
+        self.note("sRGB · D65。导出仅包含当前模拟与强度，不含其他滤镜、美颜或画笔。")
+        if external:
+            self.note("已加载  " + Path(external).name)
+        self.slider(*GROUPS[self.page][0])
+        clear = button("关闭模拟", self.choose_profile)
+        self.panel.add(clear)
+        if not hasattr(self, "profile_thumbs"):
+            mini = scaled(self.rgb, 96)
+            self.profile_thumbs = {}
+            for entries in profiles.collections().values():
+                for key in entries:
+                    try:
+                        self.profile_thumbs[key] = pixbuf(profiles.apply(mini, {"profile": key}))
+                    except (ValueError, OSError):
+                        continue
+        for title, entries in profiles.collections().items():
+            self.panel.add(label(title, "section"))
+            grid = Gtk.Grid(column_spacing=6, row_spacing=7, column_homogeneous=True)
+            for idx, (key, name) in enumerate(entries.items()):
+                b = Gtk.Button()
+                col = box(True, 4)
+                if key in self.profile_thumbs:
+                    col.add(Gtk.Image.new_from_pixbuf(self.profile_thumbs[key]))
+                short = {"imacon": "Imacon +15", "hasselblad": "H3D-39"}.get(key, name)
+                t = label(short, "note")
+                t.set_xalign(0.5)
+                t.set_max_width_chars(13)
+                t.set_ellipsize(3)
+                col.add(t)
+                b.add(col)
+                b.connect("clicked", lambda w, k=key: self.choose_profile(k))
+                b.set_tooltip_text(name + ("  ·  本机色表" if key in profiles.LOCAL_NAMES else ""))
+                if active == key:
+                    style(b, "select")
+                grid.attach(b, idx % 2, idx // 2, 1, 1)
+            self.panel.add(grid)
+        self.note("胶片与相机共用一个模拟槽。外部色表仅在本次编辑和同步保存中生效。")
 
     def slider(self, k, title, lo, hi, default, callback=None):
         value = self.params.get(k, default)
@@ -430,6 +573,16 @@ class Studio:
             self.panel.add(row)
 
         name = self.page
+        if name == "胶片与相机":
+            self.profile_panel()
+            self.panel.show_all()
+            return
+        if name == "面部重塑":
+            protect = Gtk.CheckButton(label="背景保护")
+            protect.set_active(p.get("protect_bg", True))
+            protect.connect("toggled", lambda w: self.set("protect_bg", w.get_active()))
+            self.panel.add(protect)
+            self.note("小头、瘦脸时固定识别到的背景。请放大检查头发边缘和颈部。")
         if name == "一键预设":
             self.note("选用配方后仍能逐项微调。新配方会替换当前调节，保留画笔和选脸。")
             grid = Gtk.Grid(column_homogeneous=True, column_spacing=7, row_spacing=7)
@@ -601,7 +754,7 @@ class Studio:
     def accept(self):
         if not self.commit.get_sensitive():
             return
-        self.result = self.params
+        self.result = {**self.params, "_export": dict(self.output)}
         self.window.destroy()
 
 

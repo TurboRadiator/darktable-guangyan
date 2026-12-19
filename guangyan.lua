@@ -15,13 +15,13 @@ return function(root)
     return s
   end
   local function cleanup(dir)
-    for _, file in ipairs({'input.png','result','params.json','error','skip'}) do
+    for _, file in ipairs({'input.png','result','params.json','error','skip','catalog','notice'}) do
       os.remove(dir..'/'..file)
     end
     os.remove(dir)
   end
   local function run_one(image,dir,mode,count)
-    for _, file in ipairs({'input.png','result','error','skip'}) do
+    for _, file in ipairs({'input.png','result','error','skip','catalog','notice'}) do
       os.remove(dir..'/'..file)
     end
     local fmt = dt.new_format("png")
@@ -35,6 +35,21 @@ return function(root)
     f:close()
     if not len or len < 30 then error("临时 PNG 为空") end
     local source = image.path..'/'..image.filename
+    -- If the original has no GPS fix, pass any location assigned in darktable.
+    -- Do not interpolate private coordinates into command-line arguments.
+    local catalog = assert(io.open(dir..'/catalog', 'wb'))
+    local function coordinate(value, limit)
+      return type(value) == 'number' and math.abs(value) <= limit
+    end
+    local function write_coord(value)
+      catalog:write((string.format('%.10f',value):gsub(',', '.')), '\n')
+    end
+    if coordinate(image.latitude,90) and coordinate(image.longitude,180) then
+      write_coord(image.latitude)
+      write_coord(image.longitude)
+      if coordinate(image.elevation,100000) then write_coord(image.elevation) end
+    end
+    catalog:close()
     -- Preserve darktable's language. Protect argv until the worker has
     -- selected a matching installed locale. Python -I ignores PYTHONUTF8.
     local cmd = "OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python3 -I -B -X utf8 "
@@ -66,7 +81,7 @@ return function(root)
     busy = true
     local stop = false
     local job = dt.gui.create_job("光颜 · AI 人像精修",true,function() stop=true end)
-    local done,skipped,failed,last,why = 0,0,0,nil,nil
+    local done,skipped,failed,last,why,notice = 0,0,0,nil,nil,nil
     local ok,err = pcall(function()
       for i,img in ipairs(images) do
         if stop then break end
@@ -79,7 +94,7 @@ return function(root)
           if i==1 and not read(dir..'/params.json') then break end
         elseif status=='cancel' then stop=true; break
         elseif status=='skip' then skipped=skipped+1
-        else done=done+1; last=copy end
+        else done=done+1; last=copy; notice=read(dir..'/notice') or notice end
         job.percent=i/#images
       end
     end)
@@ -89,7 +104,7 @@ return function(root)
     if not ok then dt.print_error(tostring(err));dt.print("光颜 · 出错 "..tostring(err));return end
     local msg=string.format("光颜 · 导入 %d 张，跳过 %d 张，失败 %d 张",done,skipped,failed)
     if stop then msg="已取消 · "..msg end
-    if why then msg=msg.." · "..why end
+    if why or notice then msg=msg.." · "..(why or notice) end
     dt.print(msg)
     if last and #images==1 and dt.gui.current_view().id=="darkroom" then
       dt.gui.views.darkroom.display_image(last)
@@ -103,7 +118,8 @@ return function(root)
         clicked_callback=function() M.run("edit") end},
       dt.new_widget("button"){label="一键自然精修",tooltip="直接应用自然精修，再导入 PNG 副本。没有检测到人脸则跳过。",
         clicked_callback=function() M.run("quick") end},
-      dt.new_widget("label"){label="原片保留  ·  同目录 PNG 副本"}
+      dt.new_widget("label"){label="工作台  ·  JPG / TIFF / PNG"},
+      dt.new_widget("label"){label="默认保留原片元数据及位置"}
     }
     dt.register_lib(name,"光颜 · AI 人像精修",true,false,{
       [dt.gui.views.lighttable]={"DT_UI_CONTAINER_PANEL_RIGHT_CENTER",91},

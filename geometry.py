@@ -24,6 +24,7 @@ GROUPS = {
         ("slim", "瘦脸"),
         ("v_face", "V 脸"),
         ("jaw", "收下颌角"),
+        ("+double_chin", "减双下巴"),
         ("cheekbone", "收颧骨"),
         ("chin", "下巴长度"),
         ("forehead", "额头高度"),
@@ -103,6 +104,47 @@ def _smooth(x):
     return x * x * (3 - 2 * x)
 
 
+def _lock_background(src, dst, parts, field, start, scale):
+    """Keep the original background, extending its edge only INTO vacated pixels.
+
+    Where a contraction reveals a new strip, the inverse field points from the
+    old silhouette into the background. Locate the crossing on each such ray
+    and sample just beyond it. This avoids copying distant features across the
+    edge. Work only on exposed pixels, not a second full-resolution map.
+    """
+    h, w = parts.shape
+    here = parts[start : start + len(dst)]
+    background = here == 0
+    if np.any(background):
+        cv2.copyTo(src[start : start + len(dst)], background.view("uint8"), dst)
+        if background.all():
+            return
+    moved = cv2.remap(parts, field, None, cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
+    rows, cols = np.nonzero((moved == 0) & ~background)
+    if not len(rows):
+        return
+    x, y = cols.astype("f"), rows.astype("f") + start
+    dx, dy = (field[rows, cols] - np.stack((x, y), axis=1)).T
+    length = np.maximum(1, np.hypot(dx, dy))
+    inner, outer = np.zeros_like(x), np.ones_like(x)
+
+    def lookup(fraction):
+        xx = np.rint(x + fraction * dx).astype(np.int32).clip(0, w - 1)
+        yy = np.rint(y + fraction * dy).astype(np.int32).clip(0, h - 1)
+        return yy, xx
+
+    for _ in range(6):
+        mid = (outer + inner) * 0.5
+        bg = parts[lookup(mid)] == 0
+        outer[bg] = mid[bg]
+        inner[~bg] = mid[~bg]
+    # Keep a little texture variation. Do not sample across the far side of
+    # a gap between a subject's arm and torso or between adjacent people.
+    yy, xx = lookup(np.minimum(1, outer * 1.28 + max(1.0, 0.008 * scale) / length))
+    valid = (parts[yy, xx] == 0) & (length > 1.5)
+    dst[rows[valid], cols[valid]] = src[yy[valid], xx[valid]]
+
+
 class _Flow:
     """Bounded, resolution-independent field in a local orthonormal frame."""
 
@@ -129,6 +171,7 @@ class _Flow:
         self.x, self.y = c * px + s * py, -s * px + c * py
         self.u, self.v = np.zeros_like(self.x), np.zeros_like(self.x)
         self.parts = None if parts is None else parts[t:b, l:r]
+        self.light = None
 
     def project(self, pts):
         c, s = self.unit_x
@@ -161,7 +204,50 @@ class _Flow:
         self.u += s * v
         self.v -= c * v
 
-    def commit(self, img):
+    def under_chin(self, img, q, amount):
+        """Compress the visible skin BELOW the jawline, leaving the chin fixed."""
+        if not amount:
+            return
+        edge = q[[172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397]]
+        edge = edge[np.argsort(edge[:, 0])]
+        radius = min(q[152, 0] - edge[0, 0], edge[-1, 0] - q[152, 0])
+        if radius < 0.085:  # no reliable underside in a near-profile view
+            return
+        across = self.x - q[152, 0]
+        depth = self.y - np.interp(self.x, edge[:, 0], edge[:, 1]).astype("f")
+        # The fold is compressed in its upper third. Displacement returns to
+        # zero gradually toward the neck, and completely before the collar.
+        weight = _smooth(1 - (across / radius) ** 2)
+        weight *= _smooth(depth / 0.105) * _smooth((0.275 - depth) / 0.16) * amount
+        size = (self.w, self.h)
+        if self.parts is not None:
+            labels = cv2.resize(self.parts, size, interpolation=cv2.INTER_NEAREST)
+            skin = ((labels == 2) | (labels == 3)).astype(np.uint8)
+            inside = cv2.distanceTransform(skin, cv2.DIST_L2, 3)
+            weight *= _smooth(inside * min(self.mx, self.my) / (0.055 * self.scale))
+        else:
+            skin = np.ones_like(weight)
+        if not np.any(weight):
+            return
+        self.u -= 0.08 * across * weight
+        self.v -= 0.045 * weight
+        # Dodge only a darker local crease. Estimate light from skin samples
+        # on two scales to avoid bleeding a bright collar into the neck.
+        l, t, r, b = self.rect
+        gray = cv2.cvtColor(
+            cv2.resize(img[t:b, l:r], size, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY
+        ).astype("f")
+        skin = skin.astype("f")
+
+        def local_mean(width):
+            sigma = max(0.65, width * self.scale / self.mx)
+            total = cv2.GaussianBlur(gray * skin, (0, 0), sigma)
+            return total / np.maximum(0.001, cv2.GaussianBlur(skin, (0, 0), sigma))
+
+        crease = np.clip(local_mean(0.048) - local_mean(0.012), 0, 25)
+        self.light = 0.50 * crease * weight * _smooth((gray - 15) / 45)
+
+    def commit(self, img, protect_bg):
         """Exponentiate the velocity and inverse-warp just the ROI in strips."""
         if not (np.any(self.u) or np.any(self.v)):
             return img
@@ -201,6 +287,13 @@ class _Flow:
         # Work from one unmodified source, even at strip boundaries.
         src = img[t:b, l:r].copy()
         rh, rw = src.shape[:2]
+        if self.light is not None:
+            light = cv2.resize(np.rint(self.light).astype(np.uint8), (rw, rh))
+            if self.parts is not None:
+                light[(self.parts != 2) & (self.parts != 3)] = 0
+            for ch in range(3):
+                src[:, :, ch] = cv2.add(src[:, :, ch], light)
+            del light
         off = np.stack([u * self.mx, v * self.my], axis=-1)
         col = np.arange(rw, dtype="f")[None, :]
         for j in range(0, rh, 256):
@@ -221,9 +314,10 @@ class _Flow:
             )
             field[:, :, 0] += col
             field[:, :, 1] += row
-            img[t + j : t + last, l:r] = cv2.remap(
-                src, field, None, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101
-            )
+            warped = cv2.remap(src, field, None, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
+            if self.parts is not None and protect_bg:
+                _lock_background(src, warped, self.parts, field, j, self.scale)
+            img[t + j : t + last, l:r] = warped
         return img
 
 
@@ -247,6 +341,7 @@ def _face(img, f, a, parts):
     if not flow.valid:
         return
     q = flow.project(f)
+    flow.under_chin(img, q, a["double_chin"])
     brush = flow.brush
     auto, plump, lift = a["auto_face"], a["plump"], a["lift"]
     angle = math.atan2(ex[1], ex[0])
@@ -352,7 +447,7 @@ def _face(img, f, a, parts):
     )
     brush(q[0], 0.16, 0.064, dy=-0.017 * a["upper_lip"])
     brush(q[17], 0.16, 0.064, dy=0.017 * a["lower_lip"])
-    flow.commit(img)
+    flow.commit(img, a["protect_bg"])
 
 
 def _body(img, pose, a, parts):
@@ -465,7 +560,7 @@ def _body(img, pose, a, parts):
             influence *= _smooth((flow.y - head[1] + 0.95) / 0.4)
             flow.u += align * influence
             flow.v += length * influence
-    flow.commit(img)
+    flow.commit(img, a["protect_bg"])
 
 
 def apply(img, faces, poses, p):
@@ -480,6 +575,7 @@ def apply(img, faces, poses, p):
         for key, _, lo, hi, _ in group
     }
     parts = p.get("_parts")
+    a["protect_bg"] = bool(p.get("protect_bg", True))
     if parts is not None and parts.shape != img.shape[:2]:
         parts = cv2.resize(parts, img.shape[1::-1], interpolation=cv2.INTER_NEAREST)
     result = img.copy()

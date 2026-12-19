@@ -24,6 +24,7 @@ import numpy as np
 from PIL import Image
 
 import engine
+import export_copy
 import main as worker
 
 
@@ -100,13 +101,13 @@ def check_copies(folder, frame):
     assert source.read_bytes() == old and first.read_bytes() == first_bytes
     assert link.is_symlink() and link.resolve() == source.resolve()
 
-    with patch.object(engine.os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no hardlinks")):
+    with patch.object(export_copy.os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no hardlinks")):
         fat_copy = engine.save_copy(frame, source)
         assert np.array_equal(engine.read(fat_copy), frame)
         assert source.read_bytes() == old
     # A failed encoder cannot leave a partial image in the album.
     existing = set(folder.iterdir())
-    with patch.object(engine.Image.Image, "save", side_effect=OSError("test failure")):
+    with patch.object(export_copy.Image.Image, "save", side_effect=OSError("test failure")):
         try:
             engine.save_copy(edited, source)
         except OSError:

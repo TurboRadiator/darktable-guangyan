@@ -64,10 +64,12 @@ selected_locale = configure_locale()
 
 def check_runtime():
     run_check("""
-import platform, sys
+import platform, sys, shutil
 if sys.version_info[:2] != (3, 14) or platform.machine() != 'x86_64':
     sys.exit('当前依赖锁定为 Flatpak 的 Python 3.14 / x86_64，未改动配置。')
 import gi, cairo
+if not shutil.which("exiftool"):
+    sys.exit("Flatpak 内未找到 ExifTool，无法保留原片元数据。")
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, GdkPixbuf
 """)
@@ -85,7 +87,7 @@ sys.path[:0] = [str(root), str(root/'lib')]
 with tempfile.TemporaryDirectory() as work:
     os.environ['MPLCONFIGDIR'] = work
     import cv2, numpy, mediapipe, PIL.Image, PIL.ImageCms
-    import vision, skin, geometry, filters, engine, studio, layout, collage
+    import vision, skin, geometry, filters, engine, studio, layout, collage, profiles, lut3d, export_copy
     for module in (cv2,numpy,mediapipe,PIL):
         if not Path(module.__file__).resolve().is_relative_to(root/'lib'):
             sys.exit('未从独立目录加载依赖 ' + module.__name__)

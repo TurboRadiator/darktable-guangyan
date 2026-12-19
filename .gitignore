@@ -21,3 +21,8 @@ __pycache__/
 *.avif
 *.heic
 *.webp
+
+# Local colour research and user LUTs never ship with the plugin.
+/local_profiles/
+*.npy
+*.cube

@@ -11,7 +11,7 @@ retains its upstream terms and notices.
 
 The integration uses [darktable on Flathub](https://flathub.org/apps/org.darktable.Darktable)
 and its [Lua API](https://docs.darktable.org/lua/stable/). The tested Flatpak
-supplies Python 3.14 on Linux x86-64, GTK 3, PyGObject, GdkPixbuf and Cairo.
+supplies Python 3.14 on Linux x86-64, GTK 3, PyGObject, GdkPixbuf, Cairo and [ExifTool](https://exiftool.org/). The plugin calls the bundled ExifTool executable locally to read source tags, write staged copies and verify metadata. It does not redistribute the executable.
 These components stay in the host application and its runtime. The text tool
 can use an installed copy of [Noto Sans CJK](https://github.com/notofonts/noto-cjk/blob/main/Sans/LICENSE)
 under the SIL Open Font License 1.1.
@@ -87,3 +87,13 @@ flatpak run --command=python3 --unshare=network org.darktable.Darktable \
 The test uses the portrait fixture to measure luminance, fine detail and
 changes outside the target region. It writes no photos. Its measurements
 describe the supplied test image only.
+
+## Colour profiles and test data
+
+The ten public looks are computed from numeric curves and matrices in
+`profiles.py`. Optional local research tables, proprietary calibration data,
+camera firmware, third-party LUTs and images are excluded from this repository.
+Names of local profiles identify the source experiment. They imply no vendor
+endorsement. Additional metadata compatibility checks used small public
+[ExifTool test fixtures](https://github.com/exiftool/exiftool/tree/master/t/images)
+without embedding the fixtures in the plugin. FFmpeg is optional for LUT tests.

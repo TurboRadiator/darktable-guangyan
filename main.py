@@ -1,6 +1,6 @@
 """Entry point executed by darktable inside the same Flatpak."""
 
-import os, sys, json, traceback
+import os, sys, json, traceback, warnings
 from pathlib import Path
 
 # darktable can replace LANG=zh_CN.UTF-8 with zh_CN (GB2312) at runtime.
@@ -18,9 +18,21 @@ ROOT = Path(__file__).resolve().parent
 sys.path[:0] = [str(ROOT), str(ROOT / "lib")]
 
 
+def catalog_gps(job):
+    # Per-image values only, never store these in the shared batch recipe.
+    path = job / "catalog"
+    if not path.is_file():
+        return None
+    fields = path.read_text(encoding="ascii").splitlines()
+    if len(fields) < 2:
+        return None
+    return dict(zip(("latitude", "longitude", "elevation"), map(float, fields)))
+
+
 def main(job, source, mode, count):
     from vision import Detector, scaled
     from engine import read, render, save_copy, write_json, NATURAL
+    from export_copy import MetadataWarning
     import numpy as np
 
     rgb = read(job / "input.png")
@@ -49,11 +61,26 @@ def main(job, source, mode, count):
     if mode != "reuse":
         # Coordinates of local brush corrections apply only to the reference frame.
         write_json(job / "params.json", {k: v for k, v in p.items() if k != "strokes"})
+    settings = p.pop("_export", {})
     result = render(rgb, a, p)
-    if np.array_equal(result, rgb):
+    if not settings and np.array_equal(result, rgb):
         (job / "skip").write_text("unchanged", encoding="utf-8")
         return
-    dest = save_copy(result, source)
+    with warnings.catch_warnings(record=True) as notices:
+        warnings.simplefilter("always", MetadataWarning)
+        dest = save_copy(
+            result,
+            source,
+            fmt=settings.get("fmt", "png"),
+            quality=settings.get("quality", 95),
+            metadata=settings.get("metadata", True),
+            gps=catalog_gps(job) if settings.get("metadata", True) else None,
+        )
+    issues = [str(n.message) for n in notices if issubclass(n.category, MetadataWarning)]
+    if issues:
+        print(*issues, file=sys.stderr, sep="\n")
+        if (job / "catalog").exists():
+            (job / "notice").write_text(issues[0], encoding="utf-8")
     # Lua reads the path in binary mode. Keep the exact filesystem bytes.
     (job / "result").write_bytes(os.fsencode(dest))
 
