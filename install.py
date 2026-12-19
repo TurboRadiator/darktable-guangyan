@@ -22,6 +22,9 @@ import urllib.request
 import zipfile
 
 
+if __name__ == "__main__" and sys.getfilesystemencoding() != "utf-8":
+    os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "utf8", *map(os.fsencode, sys.argv)])
+
 APP = "org.darktable.Darktable"
 ROOT = Path(__file__).resolve().parent
 LIB = ROOT / "lib"
@@ -40,14 +43,18 @@ def run_check(code, *args):
             "--command=python3",
             "--unshare=network",
             "--env=OPENBLAS_NUM_THREADS=1",
-            "--env=LC_ALL=C.UTF-8",
             APP,
             "-B",
             "-I",
             "-X",
             "utf8",
             "-c",
-            code,
+            """import sys
+sys.path.insert(0, sys.argv.pop(1))
+from gy_locale import configure_locale
+selected_locale = configure_locale()
+""" + code,
+            str(ROOT),
             *map(str, args),
         ],
         check=True,
@@ -84,6 +91,7 @@ with tempfile.TemporaryDirectory() as work:
             sys.exit('未从独立目录加载依赖 ' + module.__name__)
     print('Flatpak Python', sys.version.split()[0], 'MediaPipe', mediapipe.__version__,
           'OpenCV', cv2.__version__, 'NumPy', numpy.__version__)
+    print('Flatpak locale', selected_locale)
 """,
         ROOT,
     )

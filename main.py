@@ -11,7 +11,7 @@ if __name__ == "__main__" and sys.getfilesystemencoding() != "utf-8":
     os.execve(
         sys.executable,
         [sys.executable, "-I", "-B", "-X", "utf8", *map(os.fsencode, sys.argv)],
-        dict(os.environ, LC_ALL="C.UTF-8"),
+        os.environb,
     )
 
 ROOT = Path(__file__).resolve().parent
@@ -61,6 +61,9 @@ def main(job, source, mode, count):
 if __name__ == "__main__":
     folder = Path(sys.argv[1])
     try:
+        from gy_locale import configure_locale
+
+        configure_locale()
         main(folder, Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
     except Exception as e:
         traceback.print_exc()
