@@ -23,7 +23,9 @@ import zipfile
 
 
 if __name__ == "__main__" and sys.getfilesystemencoding() != "utf-8":
-    os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "utf8", *map(os.fsencode, sys.argv)])
+    os.execv(
+        sys.executable, [sys.executable, "-I", "-B", "-X", "utf8", *map(os.fsencode, sys.argv)]
+    )
 
 APP = "org.darktable.Darktable"
 ROOT = Path(__file__).resolve().parent
@@ -53,7 +55,8 @@ def run_check(code, *args):
 sys.path.insert(0, sys.argv.pop(1))
 from gy_locale import configure_locale
 selected_locale = configure_locale()
-""" + code,
+"""
+            + code,
             str(ROOT),
             *map(str, args),
         ],
@@ -81,13 +84,17 @@ def check_imports():
 import os, sys, tempfile
 from pathlib import Path
 root = Path(sys.argv[1])
-if not (root/'guangyan.lua').is_file():
+if not all((root/name).is_file() for name in ("guangyan.lua", "guangyan.config")):
     sys.exit('Flatpak 无法读取插件，请检查安装位置和文件访问权限。')
 sys.path[:0] = [str(root), str(root/'lib')]
 with tempfile.TemporaryDirectory() as work:
     os.environ['MPLCONFIGDIR'] = work
     import cv2, numpy, mediapipe, PIL.Image, PIL.ImageCms
     import vision, skin, geometry, filters, engine, studio, layout, collage, profiles, lut3d, export_copy
+    import rgbio
+    probe = numpy.arange(65535, dtype=numpy.uint16).reshape(85,257,3)
+    if not numpy.array_equal(rgbio.convert16(probe, rgbio.SRGB), probe):
+        sys.exit("LittleCMS 16 位色彩转换校验失败。")
     for module in (cv2,numpy,mediapipe,PIL):
         if not Path(module.__file__).resolve().is_relative_to(root/'lib'):
             sys.exit('未从独立目录加载依赖 ' + module.__name__)

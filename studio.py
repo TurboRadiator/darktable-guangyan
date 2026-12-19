@@ -102,7 +102,7 @@ class Studio:
         self.rgb, self.a, self.prefs, self.count = rgb, analysis, prefs, count
         self.result = None
         self.params = dict(E.NATURAL) if analysis.faces else {}
-        self.output = {"fmt": "png", "quality": 95, "metadata": True}
+        self.output = {"fmt": "png", "depth": rgb.itemsize * 8, "quality": 95, "metadata": True}
         self.history = []
         self.future = []
         self.last = (None, 0)
@@ -147,7 +147,7 @@ class Studio:
         bar.add(self.undo_b)
         bar.add(self.redo_b)
         bar.add(button("全部重置", lambda: self.replace({})))
-        self.export_button = button("PNG  ▾", self.options)
+        self.export_button = button(f"PNG {rgb.itemsize * 8} 位  ▾", self.options)
         self.export_button.set_tooltip_text("选择 JPG、TIFF 或 PNG，设置质量与原片元数据")
         bar.add(self.export_button)
         bar.add(button("取消", self.window.destroy))
@@ -221,18 +221,23 @@ class Studio:
         dlg.add_buttons("取消", Gtk.ResponseType.CANCEL, "确定", Gtk.ResponseType.OK)
         pane = box(True, 12, 18)
         dlg.get_content_area().add(pane)
-        pane.add(label("输出格式  ·  sRGB  /  8 位", "head"))
-        formats = ["png", "jpg", "tiff"]
+        pane.add(label("输出格式  ·  sRGB", "head"))
+        formats = [("png", 16), ("jpg", 8), ("tiff", 16), ("png", 8), ("tiff", 8)]
+        if self.rgb.itemsize == 1:
+            formats = formats[1:2] + formats[3:]
         quality = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 60, 100, 1)
         quality.set_value(self.output["quality"])
         quality.set_digits(0)
-        idx = formats.index(self.output["fmt"])
+        idx = formats.index((self.output["fmt"], self.output["depth"]))
         fmt = combo(
-            ["PNG  ·  无损", "JPG  ·  4:4:4", "TIFF  ·  无损"],
+            [
+                f"{kind.upper()}  ·  {depth} 位  ·  " + ("4:4:4" if kind == "jpg" else "无损")
+                for kind, depth in formats
+            ],
             idx,
-            lambda i: quality.set_sensitive(i == 1),
+            lambda i: quality.set_sensitive(formats[i][0] == "jpg"),
         )
-        quality.set_sensitive(idx == 1)
+        quality.set_sensitive(formats[idx][0] == "jpg")
         pane.add(fmt)
         pane.add(label("JPG 质量"))
         pane.add(quality)
@@ -244,11 +249,14 @@ class Studio:
         pane.add(label("副本与原片同目录，重名时自动编号。", "note"))
         dlg.show_all()
         if dlg.run() == Gtk.ResponseType.OK:
-            target = formats[fmt.get_active()]
+            target, depth = formats[fmt.get_active()]
             self.output = dict(
-                fmt=target, quality=round(quality.get_value()), metadata=meta.get_active()
+                fmt=target,
+                depth=depth,
+                quality=round(quality.get_value()),
+                metadata=meta.get_active(),
             )
-            self.export_button.set_label(target.upper() + "  ▾")
+            self.export_button.set_label(f"{target.upper()} {depth} 位  ▾")
         dlg.destroy()
 
     def before(self, flag):

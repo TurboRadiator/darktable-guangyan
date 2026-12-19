@@ -1,6 +1,6 @@
 """光颜 — subject backgrounds, colour references, framing and overlays.
 
-Inputs and outputs are uint8 RGB arrays. Only small colour statistics are
+Inputs and outputs are uint8 or uint16 sRGB arrays. Only small colour statistics are
 retained from the reference, so a saved grade does not embed the photograph.
 """
 
@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 import cv2 as cv
 import numpy as np
-from PIL import Image, ImageOps, ImageFont, ImageDraw
+from PIL import Image, ImageFont, ImageDraw
 
 
 _CHOICES_COLORS = ["白色", "黑色", "米白", "暖棕", "珊瑚", "海蓝", "薄荷", "金色"]
@@ -120,6 +120,49 @@ def _choice(p, group, key):
     return value if 0 <= value < len(CHOICES[group][key]) else 0
 
 
+# The saved reference format uses L* scaled to [0,255] and a*, b* shifted
+# by 128. Keep that coordinate system in float, never as quantized samples.
+# D65 XYZ matrix for linear sRGB, normalized by the reference white.
+_XYZ = np.array(
+    [
+        [0.4124564, 0.3575761, 0.1804375],
+        [0.2126729, 0.7151522, 0.0721750],
+        [0.0193339, 0.1191920, 0.9503041],
+    ],
+    dtype=np.float64,
+)
+_XYZ /= _XYZ.sum(axis=1, keepdims=True)
+_INVERSE = np.linalg.inv(_XYZ).astype("f")
+_XYZ = _XYZ.astype("f")
+_DELTA = 6 / 29
+
+
+def _lab(rgb):
+    # Analytic gamma and CIE Lab avoid the coarse RGB-to-Lab grid of
+    # OpenCV's display conversion when preserving fine 16-bit gradients.
+    f = rgb.astype(np.float32) / np.iinfo(rgb.dtype).max
+    lin = np.where(f <= 0.04045, f / 12.92, ((f + 0.055) / 1.055) ** 2.4)
+    xyz = cv.transform(lin, _XYZ)
+    xyz = np.where(xyz > _DELTA**3, np.cbrt(xyz), xyz / (3 * _DELTA**2) + 4 / 29)
+    x, y, z = cv.split(xyz)
+    return cv.merge(((116 * y - 16) * 2.55, 500 * (x - y) + 128, 200 * (y - z) + 128))
+
+
+def _from_lab(lab, dtype):
+    lum, a, b = cv.split(lab)
+    y = (lum / 2.55 + 16) / 116
+    xyz = cv.merge((y + (a - 128) / 500, y, y - (b - 128) / 200))
+    xyz = np.where(xyz > _DELTA, xyz**3, 3 * _DELTA**2 * (xyz - 4 / 29))
+    lin = cv.transform(xyz, _INVERSE)
+    np.clip(lin, 0, 1, out=lin)
+    f = np.where(lin <= 0.0031308, 12.92 * lin, 1.055 * lin ** (1 / 2.4) - 0.055)
+    return np.rint(f * np.iinfo(dtype).max).astype(dtype)
+
+
+def _ink(color, dtype):
+    return tuple(int(c) * (257 if dtype == np.uint16 else 1) for c in color)
+
+
 def palette(rgb):
     """JSON-ready compact Lab means, standard deviations and tone quantiles."""
     h, w = rgb.shape[:2]
@@ -127,7 +170,7 @@ def palette(rgb):
     thumb = cv.resize(
         rgb, (max(1, round(w * ratio)), max(1, round(h * ratio))), interpolation=cv.INTER_AREA
     )
-    lab = cv.cvtColor(thumb, cv.COLOR_RGB2LAB)
+    lab = _lab(thumb)
     mean, std = cv.meanStdDev(lab)
     levels = np.percentile(lab[:, :, 0], [1, 10, 25, 50, 75, 90, 99])
     return {
@@ -148,29 +191,34 @@ def _transfer(rgb, ref, amount):
         or not np.isfinite(levels).all()
     ):
         raise ValueError("参考色彩数据无效")
-    x = np.arange(256)
-    lut = np.empty((1, 256, 3), np.float32)
+    if np.array_equal(stats, [src["mean"], src["std"]]) and np.array_equal(levels, src["levels"]):
+        return rgb
     anchor, groups = np.unique(src["levels"], return_inverse=True)
-    averaged = np.bincount(groups, weights=levels) / np.bincount(groups)
-    lum = np.interp(x, anchor, averaged)
-    # Preserve outlier detail by holding the offset beyond the end knots.
-    lum += np.minimum(0, x - anchor[0]) + np.maximum(0, x - anchor[-1])
-    lut[0, :, 0] = x + amount * 0.83 * (lum - x)
-    for c in (1, 2):
-        scale = np.clip((stats[1, c] + 2) / (src["std"][c] + 2), 0.4, 2.2)
-        shift = np.clip(stats[0, c] - src["mean"][c], -38, 38)
-        lut[0, :, c] = x + amount * ((x - src["mean"][c]) * (scale - 1) + shift)
-    lut = np.clip(np.rint(lut), 0, 255).astype(np.uint8)
+    offsets = np.bincount(groups, weights=levels) / np.bincount(groups) - anchor
+    scale = np.clip((stats[1, 1:] + 2) / (np.asarray(src["std"][1:]) + 2), 0.4, 2.2)
+    shift = np.clip(stats[0, 1:] - src["mean"][1:], -38, 38)
+    scale, shift = np.float32(scale), np.float32(shift)
     out = np.empty_like(rgb)
     for sl in _rows(rgb):
-        lab = cv.cvtColor(rgb[sl], cv.COLOR_RGB2LAB)
-        out[sl] = cv.cvtColor(cv.LUT(lab, lut), cv.COLOR_LAB2RGB)
+        lab = _lab(rgb[sl])
+        # Holding the end offsets retains detail outside the reference range.
+        lum = lab[..., 0]
+        lum += np.interp(lum, anchor, offsets).astype(np.float32) * (amount * 0.83)
+        for c in (1, 2):
+            channel = lab[..., c]
+            channel += amount * ((channel - src["mean"][c]) * (scale[c - 1] - 1) + shift[c - 1])
+        np.clip(lab, 0, 255, out=lab)
+        out[sl] = _from_lab(lab, rgb.dtype)
     return out
 
 
-def _load(path, mode):
-    with Image.open(path) as raw:
-        return ImageOps.exif_transpose(raw).convert(mode)
+def _background(path, rgb):
+    import rgbio
+    from collage import _fit
+
+    h, w = rgb.shape[:2]
+    frame = rgbio.read(path, depth=rgb.itemsize * 8, alpha=False)
+    return _fit(frame, w, h, False)
 
 
 def prepare(rgb, p):
@@ -183,12 +231,10 @@ def prepare(rgb, p):
     if pick == 5:
         if not p.get("background"):
             return rgb
-        bg = np.asarray(
-            ImageOps.fit(_load(p["background"], "RGB"), (w, h), Image.Resampling.LANCZOS)
-        )
+        bg = _background(p["background"], rgb)
     else:
         color = [(255, 255, 255), (64, 132, 215), (203, 31, 42), (216, 220, 224)][pick - 1]
-        bg = np.broadcast_to(np.array(color, np.uint8), rgb.shape)
+        bg = np.broadcast_to(np.array(_ink(color, rgb.dtype), rgb.dtype), rgb.shape)
     alpha = (parts > 0).astype(np.uint8) * 255
     if alpha.shape != (h, w):
         alpha = cv.resize(alpha, (w, h), interpolation=cv.INTER_LINEAR)
@@ -199,7 +245,10 @@ def prepare(rgb, p):
         alpha = (cv.dilate if delta > 0 else cv.erode)(alpha, kernel)
     radius = max(0.7, min(h, w) * (0.002 + _n(p, "matte_soft", 0) * 0.00017))
     alpha = cv.GaussianBlur(alpha, (0, 0), radius)
-    out = np.empty_like(rgb)
+    # A decoded background can supply the destination itself. Solid colours
+    # are read-only broadcast views. Never write into a caller's photograph.
+    reuse = bg.flags.c_contiguous and bg.flags.writeable and not np.shares_memory(rgb, bg)
+    out = bg if reuse else np.empty_like(rgb)
     for sl in _rows(rgb):
         a = alpha[sl, :, None].astype(np.float32) / 255
         out[sl] = np.rint(rgb[sl] * a + bg[sl] * (1 - a))
@@ -244,7 +293,7 @@ def _compose(rgb, p):
     rgb = np.ascontiguousarray(rgb[y0 : y0 + ch, x0 : x0 + cw])
     if edge or extra:
         pick = _choice(p, group, "frame_color")
-        color = _COLORS[pick] if pick < len(_COLORS) else cv.mean(rgb)[:3]
+        color = _ink(_COLORS[pick], rgb.dtype) if pick < len(_COLORS) else cv.mean(rgb)[:3]
         rgb = cv.copyMakeBorder(
             rgb, edge, edge + extra, edge, edge, cv.BORDER_CONSTANT, value=color
         )
@@ -270,7 +319,7 @@ def _text(caption, size, p):
     color = _COLORS[_choice(p, "文字与贴纸", "font_color")]
     ink = (0, 0, 0) if sum(color) > 330 else (255, 255, 255)
     caption = caption.strip()[:500]
-    draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    draw = ImageDraw.Draw(Image.new("L", (1, 1)))
     font = _font(max(1, round(size * (1 + _n(p, "font_size", -90) * 0.01))))
     options = dict(font=font, align="center", spacing=max(1, font.size // 6))
     x, y, r, b = draw.multiline_textbbox((0, 0), caption, **options)
@@ -281,44 +330,97 @@ def _text(caption, size, p):
         pad = max(2, font.size // 4)
         options.update(font=font, spacing=max(1, font.size // 6))
         x, y, r, b = draw.multiline_textbbox((0, 0), caption, **options)
-    stamp = Image.new(
-        "RGBA", (max(1, math.ceil(r - x) + 2 * pad), max(1, math.ceil(b - y) + 2 * pad))
-    )
-    draw = ImageDraw.Draw(stamp)
-    if style == 3:
-        draw.rounded_rectangle(
-            (0, 0, stamp.width - 1, stamp.height - 1), radius=pad, fill=(*ink, 150)
-        )
-    if style == 0:
-        shift = max(1, font.size // 20)
-        draw.multiline_text(
-            (pad - x + shift, pad - y + shift), caption, fill=(*ink, 160), **options
-        )
-    draw.multiline_text(
-        (pad - x, pad - y),
-        caption,
-        fill=color,
-        stroke_fill=ink,
-        stroke_width=max(1, font.size // 25) if style == 1 else 0,
-        **options,
-    )
-    return stamp
+    shape = (max(1, math.ceil(r - x) + 2 * pad), max(1, math.ceil(b - y) + 2 * pad))
+    pos = pad - x, pad - y
+    # Pillow rasterizes coverage only. No photograph is routed through an
+    # 8-bit RGBA image, including while compositing captions or their shadows.
+    if style != 2:
+        mask = Image.new("L", shape)
+        draw = ImageDraw.Draw(mask)
+        if style == 3:
+            draw.rounded_rectangle((0, 0, shape[0] - 1, shape[1] - 1), radius=pad, fill=150)
+        elif style == 0:
+            shift = max(1, font.size // 20)
+            draw.multiline_text((pos[0] + shift, pos[1] + shift), caption, fill=160, **options)
+        else:
+            draw.multiline_text(
+                pos, caption, fill=255, stroke_width=max(1, font.size // 25), **options
+            )
+        yield mask, ink
+    mask = Image.new("L", shape)
+    ImageDraw.Draw(mask).multiline_text(pos, caption, fill=255, **options)
+    yield mask, color
 
 
-def _overlay(out, stamp, key, p):
+def _target(out, width, height, key, p):
     h, w = out.shape[:2]
-    angle = _n(p, key + "_angle", -180, 180)
-    if angle:
-        stamp = stamp.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
-    stamp.thumbnail((w, h), Image.Resampling.LANCZOS)
-    x = round((w - stamp.width) * (0.5 + 0.005 * _n(p, key + "_x")))
-    y = round((h - stamp.height) * (0.5 + 0.005 * _n(p, key + "_y")))
-    layer = np.asarray(stamp)
-    roi = out[y : y + stamp.height, x : x + stamp.width]
-    opacity = 1 - _n(p, key + "_fade", 0) * 0.01
+    x = round((w - width) * (0.5 + 0.005 * _n(p, key + "_x")))
+    y = round((h - height) * (0.5 + 0.005 * _n(p, key + "_y")))
+    return out[y : y + height, x : x + width]
+
+
+def _caption(out, caption, p, opacity):
+    h, w = out.shape[:2]
+    angle = _n(p, "caption_angle", -180, 180)
+    for mask, color in _text(caption, min(h, w) * 0.058, p):
+        if angle:
+            mask = mask.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+        mask.thumbnail((w, h), Image.Resampling.LANCZOS)
+        coverage = np.asarray(mask)
+        ink = np.float32(_ink(color, out.dtype))
+        roi = _target(out, mask.width, mask.height, "caption", p)
+        for sl in _rows(roi):
+            a = coverage[sl, :, None].astype(np.float32) * (opacity / 255)
+            roi[sl] = np.rint(roi[sl] * (1 - a) + ink * a)
+
+
+def _sticker(out, p, opacity):
+    import rgbio
+
+    h, w = out.shape[:2]
+    layer = rgbio.read(p["sticker"], depth=out.itemsize * 8, alpha=True)
+    ih, iw = layer.shape[:2]
+    side = min(h, w) * 0.26 * (1 + _n(p, "sticker_size", -95) * 0.01) ** 1.85
+    factor = side / max(iw, ih)
+    angle = _n(p, "sticker_angle", -180, 180)
+    c, s = abs(math.cos(math.radians(angle))), abs(math.sin(math.radians(angle)))
+    rw, rh = c * iw + s * ih, c * ih + s * iw
+    factor = min(factor, w / rw, h / rh)
+    width, height = max(1, round(rw * factor)), max(1, round(rh * factor))
+    peak = np.iinfo(out.dtype).max
+    # Filter premultiplied samples, avoiding fringes from hidden RGB under
+    # transparent pixels. Use the original unassociated colours at 1:1.
+    resample = bool(angle) or (width, height) != (iw, ih)
+    if resample:
+        if not layer.flags.writeable:
+            layer = layer.copy()
+        for sl in _rows(layer):
+            a = layer[sl, :, 3:4].astype(np.float32) / peak
+            layer[sl, :, :3] = np.rint(layer[sl, :, :3] * a)
+        if angle:
+            # Reduce large stickers before rotation to avoid aliasing.
+            if factor < 0.5:
+                shape = (max(1, round(iw * factor)), max(1, round(ih * factor)))
+                layer = cv.resize(layer, shape, interpolation=cv.INTER_AREA)
+                ih, iw = layer.shape[:2]
+                factor = 1.0
+            center = np.array([(iw - 1) / 2, (ih - 1) / 2])
+            mat = cv.getRotationMatrix2D(tuple(center), angle, factor)
+            mat[:, 2] += np.array([(width - 1) / 2, (height - 1) / 2]) - center
+            layer = cv.warpAffine(layer, mat, (width, height), flags=cv.INTER_CUBIC)
+        else:
+            method = cv.INTER_AREA if factor < 1 else cv.INTER_LANCZOS4
+            layer = cv.resize(layer, (width, height), interpolation=method)
+    roi = _target(out, width, height, "sticker", p)
     for sl in _rows(roi):
-        a = layer[sl, :, 3:4].astype(np.float32) * (opacity / 255.0)
-        roi[sl] = np.rint((1 - a) * roi[sl] + a * layer[sl, :, :3])
+        a = layer[sl, :, 3:4].astype(np.float32)
+        src = layer[sl, :, :3]
+        if resample:
+            src = np.minimum(src, a) * opacity
+        else:
+            src = src * (a * (opacity / peak))
+        result = roi[sl] * (1 - a * (opacity / peak)) + src
+        roi[sl] = np.rint(np.clip(result, 0, peak))
 
 
 def apply(rgb, p):
@@ -330,7 +432,6 @@ def apply(rgb, p):
     caption = str(p.get("caption") or "").strip()
     if not caption and not p.get("sticker"):
         return rgb
-    h, w = rgb.shape[:2]
     out = rgb.copy()
     order = (
         ("caption", "sticker")
@@ -338,17 +439,11 @@ def apply(rgb, p):
         else ("sticker", "caption")
     )
     for key in order:
-        if key == "caption" and caption:
-            stamp = _text(caption, min(h, w) * 0.058, p)
-        elif key == "sticker" and p.get("sticker"):
-            stamp = _load(p["sticker"], "RGBA")
-            side = min(h, w) * 0.26 * (1 + _n(p, "sticker_size", -95) * 0.01) ** 1.85
-            factor = side / max(stamp.size)
-            stamp = stamp.resize(
-                (max(1, round(stamp.width * factor)), max(1, round(stamp.height * factor))),
-                Image.Resampling.LANCZOS,
-            )
-        else:
+        opacity = 1 - _n(p, key + "_fade", 0) * 0.01
+        if not opacity:
             continue
-        _overlay(out, stamp, key, p)
+        if key == "caption" and caption:
+            _caption(out, caption, p, opacity)
+        elif key == "sticker" and p.get("sticker"):
+            _sticker(out, p, opacity)
     return out

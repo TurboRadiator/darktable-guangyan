@@ -55,10 +55,11 @@ def _stripes(frame, pixels):
 def _large_apply(rgb, table, amount, out):
     """Float trilinear path for larger cubes and extended output ranges."""
     n = table.shape[0]
-    # Precompute the lower cell and fraction for all 256 possible input values.
-    pos = np.arange(256, dtype=np.int32) * (n - 1)
-    lower = np.minimum(pos // 255, n - 2)
-    weight = (pos - lower * 255).astype(np.float32) / 255
+    white = np.iinfo(rgb.dtype).max
+    # Compute cell and fraction for each possible input code, once per frame.
+    pos = np.arange(white + 1, dtype=np.int32) * (n - 1)
+    lower = np.minimum(pos // white, n - 2)
+    weight = (pos - lower * white).astype(np.float32) / white
     for sl in _stripes(rgb, 96 * 1024):
         pixels = rgb[sl].reshape(-1, 3)
         r, g, b = lower[pixels].T
@@ -68,26 +69,26 @@ def _large_apply(rgb, table, amount, out):
             for j, wj in ((0, 1 - y), (1, y)):
                 for k, wk in ((0, 1 - z), (1, z)):
                     result += table[r + i, g + j, b + k] * (wi * wj * wk)
-        result *= 255 * amount
+        result *= white * amount
         if amount != 1:
             result += pixels * np.float32(1 - amount)
-        out[sl] = np.rint(np.clip(result, 0, 255)).reshape(rgb[sl].shape)
+        out[sl] = np.rint(np.clip(result, 0, white)).reshape(rgb[sl].shape)
 
 
 def apply(rgb, table, strength=100):
-    """Trilinearly map H×W×3 uint8 sRGB. Strength is a percentage from 0 to 100.
+    """Trilinearly map H×W×3 uint8/uint16 sRGB. Strength is a percentage from 0 to 100.
 
     Output samples may overshoot the unit interval. Blend in code space and
     clip only when quantizing the result. The input arrays are never modified.
     """
     if (
         not isinstance(rgb, np.ndarray)
-        or rgb.dtype != np.uint8
+        or rgb.dtype not in (np.uint8, np.uint16)
         or rgb.ndim != 3
         or rgb.shape[2] != 3
         or not all(rgb.shape)
     ):
-        raise ValueError("输入必须是非空的 H×W×3 uint8 RGB 图像")
+        raise ValueError("输入必须是非空的 H×W×3 uint8/uint16 RGB 图像")
     if (
         isinstance(strength, bool)
         or not isinstance(strength, numbers.Real)
@@ -99,8 +100,8 @@ def apply(rgb, table, strength=100):
         return rgb.copy()
     alpha = float(strength) / 100
     n = t.shape[0]
-    out = np.empty(rgb.shape, dtype=np.uint8)
-    if n <= 65 and lo >= -0.08 and hi <= 1.08:
+    out = np.empty(rgb.shape, dtype=rgb.dtype)
+    if rgb.dtype == np.uint8 and n <= 65 and lo >= -0.08 and hi <= 1.08:
         # Pillow's compiled trilinear implementation uses a fixed-point table
         # and a 65-point limit. Mixing with the identity cube before sampling
         # avoids a second full-frame copy and a second quantization.

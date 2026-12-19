@@ -31,11 +31,14 @@ def catalog_gps(job):
 
 def main(job, source, mode, count):
     from vision import Detector, scaled
-    from engine import read, render, save_copy, write_json, NATURAL
+    from engine import render, save_copy, write_json, NATURAL
+    from rgbio import read_with_profile
     from export_copy import MetadataWarning
     import numpy as np
 
-    rgb = read(job / "input.png")
+    rgb, icc = read_with_profile(job / "input.png")
+    if rgb.dtype != np.uint16 and ((job / "catalog").exists() or source.suffix.lower() == ".arw"):
+        raise ValueError("收到旧版 8 位输入，请重启 darktable 以加载 16 位面板")
     d = Detector()
     try:
         a = d.analyze(rgb)
@@ -73,6 +76,8 @@ def main(job, source, mode, count):
             source,
             fmt=settings.get("fmt", "png"),
             quality=settings.get("quality", 95),
+            depth=settings.get("depth"),
+            icc_profile=icc,
             metadata=settings.get("metadata", True),
             gps=catalog_gps(job) if settings.get("metadata", True) else None,
         )

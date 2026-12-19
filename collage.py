@@ -1,13 +1,12 @@
 """Guangyan photo collages, rendered in RGB after all first-frame edits."""
 
 from functools import lru_cache
-import io
 import math
 from pathlib import Path
 
 import cv2 as cv
 import numpy as np
-from PIL import Image, ImageCms, ImageOps
+from PIL import Image
 
 GROUPS = {
     "拼图": [
@@ -126,39 +125,31 @@ def _fit(image, w, h, contain):
     )
 
 
-def _read_tile(path, w, h, contain):
-    # Same EXIF orientation and sRGB conversion as engine.read. For JPEG
-    # previews, let the decoder reduce large images before materialization.
+def _read_tile(path, w, h, contain, depth):
+    import rgbio
+
+    # Inspect only the header in Pillow. Decode through the shared image
+    # pipeline so EXIF, ICC and 16-bit RGB are handled like the first tile.
     with Image.open(path) as raw:
-        orientation = raw.getexif().get(274, 1)
-        if raw.format == "JPEG":
-            size = (h, w) if orientation in (5, 6, 7, 8) else (w, h)
-            raw.draft("RGB", size)
         if raw.width * raw.height > 64_000_000:
             raise ValueError("拼图附图过大，请先缩小到 6400 万像素以内")
-        src = ImageOps.exif_transpose(raw)
-        profile = src.info.get("icc_profile")
-        if profile:
-            icc = ImageCms.ImageCmsProfile(io.BytesIO(profile))
-            src = ImageCms.profileToProfile(
-                src, icc, ImageCms.createProfile("sRGB"), outputMode="RGB"
-            )
-        elif src.mode != "RGB":
-            src = src.convert("RGB")
-        return _fit(np.asarray(src), w, h, contain).copy()
+    src = rgbio.read(path, depth=depth, alpha=False)
+    tile = _fit(src, w, h, contain)
+    # Detach a crop before caching to avoid retaining an entire large file.
+    return tile.copy() if tile.base is not None else tile
 
 
 @lru_cache(maxsize=8)
-def _small(path, modified, length, w, h, contain):
-    # A per-worker preview cache. Keep at most eight one-megapixel RGB tiles.
-    return _read_tile(path, w, h, contain)
+def _small(path, modified, length, w, h, contain, depth):
+    return _read_tile(path, w, h, contain, depth)
 
 
-def _tile(path, w, h, contain):
-    if w * h > 1_000_000:
-        return _read_tile(path, w, h, contain)
+def _tile(path, w, h, contain, depth):
+    # Keep preview storage under 24 MB independently of bit depth.
+    if w * h * (depth // 8) > 1_000_000:
+        return _read_tile(path, w, h, contain, depth)
     stat = Path(path).stat()
-    return _small(path, stat.st_mtime_ns, stat.st_size, w, h, contain)
+    return _small(path, stat.st_mtime_ns, stat.st_size, w, h, contain, depth)
 
 
 def _corners(frame, radius, color):
@@ -167,13 +158,17 @@ def _corners(frame, radius, color):
     r = min(radius, min(frame.shape[:2]) // 2)
     if not r:
         return
-    # The centre and straight edges need no intermediate alpha buffer.
-    y, x = np.ogrid[:r, :r]
-    distance = np.hypot((x - r + 0.5).astype("f"), (y - r + 0.5).astype("f"))
-    alpha = np.clip(r + 0.5 - distance, 0.0, 1.0)[:, :, None]
-    for corner in (frame, frame[::-1], frame[:, ::-1], frame[::-1, ::-1]):
-        patch = corner[:r, :r]
-        patch[:] = np.rint(patch * alpha + np.float32(color) * (1 - alpha))
+    # Work in narrow strips even when a large main tile has 2k-radius corners.
+    corners = (frame, frame[::-1], frame[:, ::-1], frame[::-1, ::-1])
+    coords = np.arange(r, dtype=np.float32) - (r - 0.5)
+    for y in range(0, r, 96):
+        sl = slice(y, min(y + 96, r))
+        distance = np.hypot(coords[None, :], coords[sl, None])
+        a = np.clip(r + 0.5 - distance, 0.0, 1.0)[:, :, None]
+        matte = np.float32(color) * (1 - a)
+        for corner in corners:
+            patch = corner[sl, :r]
+            patch[:] = np.rint(patch * a + matte)
 
 
 def apply(rgb, p):
@@ -185,16 +180,20 @@ def apply(rgb, p):
         raise ValueError("拼图需要添加 1 到 8 张照片")
     width, height, boxes = _canvas(rgb.shape, len(paths) + 1, p)
     pick = _choice(p, "tile_color")
-    color = _COLORS[pick] if pick < len(_COLORS) else np.rint(cv.mean(rgb)[:3]).astype("uint8")
-    out = np.empty((height, width, 3), np.uint8)
+    depth = rgb.itemsize * 8
+    if pick < len(_COLORS):
+        color = np.array(_COLORS[pick], dtype=rgb.dtype) * (257 if depth == 16 else 1)
+    else:
+        color = np.rint(cv.mean(rgb)[:3]).astype(rgb.dtype)
+    out = np.empty((height, width, 3), dtype=rgb.dtype)
     out[:] = color
     contain = bool(_choice(p, "tile_fit"))
     rounded = _amount(p, "tile_round")
-    for i, (l, t, r, b) in enumerate(boxes):
-        w, h = r - l, b - t
-        tile = _fit(rgb, w, h, contain) if not i else _tile(paths[i - 1], w, h, contain)
+    for i, (left, top, right, bottom) in enumerate(boxes):
+        w, h = right - left, bottom - top
+        tile = _fit(rgb, w, h, contain) if not i else _tile(paths[i - 1], w, h, contain, depth)
         th, tw = tile.shape[:2]
-        x, y = l + (w - tw) // 2, t + (h - th) // 2
+        x, y = left + (w - tw) // 2, top + (h - th) // 2
         target = out[y : y + th, x : x + tw]
         target[:] = tile
         if rounded:

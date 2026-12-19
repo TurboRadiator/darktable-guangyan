@@ -1,6 +1,6 @@
 """光颜 — original display-referred RGB looks and local, non-generative effects.
 
-The apply function accepts H×W×3 uint8 sRGB in RGB order. It does not mutate
+The apply function accepts H×W×3 uint8 or uint16 sRGB in RGB order. It does not mutate
 the caller's frame or parameters. Large float working buffers are row-bounded.
 """
 
@@ -149,8 +149,14 @@ _RECIPES = [
 LOOKS = ["原图"] + [recipe[0] for recipe in _RECIPES]
 
 
-def _u8(x):
-    return np.clip(x + 0.5, 0, 255).astype(np.uint8)
+def _white(frame):
+    return int(np.iinfo(frame.dtype).max)
+
+
+def _codes(values, white):
+    # Pixel arithmetic stays at native precision. The constants for some
+    # creative recipes use the nominal range 0..255, always as floats.
+    return np.clip(values + 0.5, 0, white).astype(np.uint16 if white == 65535 else np.uint8)
 
 
 def _rows(frame):
@@ -181,10 +187,10 @@ def _pixel(im, size):
     return cv.resize(small, (w, h), interpolation=cv.INTER_NEAREST)
 
 
-def _curve(values):
+def _curve(values, white):
     # Shape-preserving Hermite interpolation, including at a change of slope.
     y = np.asarray(values, dtype=np.float64)
-    x = np.arange(256) * 4 / 255.0
+    x = np.linspace(0, 4, white + 1)
     i = np.minimum(x.astype(int), 3)
     t = x - i
     d = np.diff(y)
@@ -197,12 +203,12 @@ def _curve(values):
 
 
 def _tone(frame, q):
-    ramp = np.arange(256) / 255.0
-    x = ramp.copy()
+    white = _white(frame)
+    x = np.linspace(0, 1, white + 1)
     if q["auto_light"]:
         step = max(1, max(frame.shape[:2]) // 700)
         sample = _gray(frame[::step, ::step])
-        low, med, high = np.percentile(sample, [0.7, 50, 99.3]) / 255.0
+        low, med, high = np.percentile(sample, [0.7, 50, 99.3]) / white
         # Gentle histogram stretch and a capped midpoint correction.
         l = min(0.09, low * 0.55)
         r = max(0.91, 1 - (1 - high) * 0.50)
@@ -231,25 +237,26 @@ def _tone(frame, q):
         + 0.22 * q["blacks"] * shadow**2
     )
     x = 0.5 + (x - 0.5) * (1 + 0.71 * q["contrast"])
-    lut = _u8(255 * x)
+    lut = _codes(white * x, white)
     return cv.LUT(frame, lut)
 
 
 def _channels(frame, q):
-    x = np.arange(256)[:, None] / 255.0
-    result = np.broadcast_to(255 * x, (256, 3)).copy()
+    white = _white(frame)
+    x = np.linspace(0, 1, white + 1)[:, None]
+    result = np.broadcast_to(255 * x, (white + 1, 3)).copy()
     for channel in ("all", "r", "g", "b"):
         controls = [q[f"curve_{channel}_{level}"] for level in ("low", "mid", "high")]
         if not any(controls):
             continue
         anchors = np.arange(5) * 63.75
         anchors[1:4] += np.asarray(controls) * 52
-        curve = _curve(anchors)
+        curve = _curve(anchors, white)
         if channel == "all":
             result[:] = curve[:, None]
         else:
             n = "rgb".index(channel)
-            result[:, n] = np.interp(result[:, n], np.arange(256), curve)
+            result[:, n] = np.interp(result[:, n], np.linspace(0, 255, white + 1), curve)
     result += (
         q["temperature"] * np.array([31.0, 3.0, -34.0]) + q["tint"] * np.array([16.0, -25.0, 14.0])
     ) * (0.4 + 2.4 * x * (1 - x))
@@ -259,25 +266,28 @@ def _channels(frame, q):
             + q["split_" + region + "_tint"] * np.array([15.0, -28.0, 15.0])
         )
     result += q["fade"] * (46 - 72 * x)
-    return cv.LUT(frame, _u8(result).reshape(1, 256, 3))
+    return cv.LUT(frame, _codes(result * (white / 255), white).reshape(1, -1, 3))
 
 
 def _hsl(frame, q):
     # Hue-sector controls overlap with a cosine taper around the red wrap.
+    white = _white(frame)
     centers = np.array([a for _, _, a in _HUES])
     controls = np.array([[q["hsl_" + k + "_" + color] for k in "hsl"] for color, _, _ in _HUES])
     controls = np.vstack((controls[-1], controls, controls[0]))
     ext = np.r_[centers[-1] - 360, centers, 360]
-    x = np.arange(360)
+    # Dense hue weights limit banding where neighbouring sectors overlap.
+    density = 64 if white > 255 else 1
+    x = np.arange(360 * density) / density
     idx = np.searchsorted(ext, x, side="right") - 1
     t = (0.5 - 0.5 * np.cos(np.pi * (x - ext[idx]) / (ext[idx + 1] - ext[idx])))[:, None]
     table = (controls[idx] * (1 - t) + controls[idx + 1] * t).astype(np.float32)
     result = np.empty_like(frame)
     for sl in _rows(frame):
-        rgb = frame[sl].astype(np.float32) * (1 / 255.0)
+        rgb = frame[sl].astype(np.float32) * (1 / white)
         px = cv.cvtColor(rgb, cv.COLOR_RGB2HLS)
         hue, light, sat = cv.split(px)
-        dh, ds, dl = cv.split(table[np.rint(hue).astype(np.int32) % 360])
+        dh, ds, dl = cv.split(table[np.rint(hue * density).astype(np.int32) % len(table)])
         # Prevent neutral pixels from acquiring a hue-dependent offset.
         chroma = sat * (1 - np.abs(2 * light - 1))
         weight = np.minimum(1.0, chroma * 11)
@@ -287,12 +297,16 @@ def _hsl(frame, q):
         sat += sat * (1 - np.minimum(sat, 1.0)) * q["vibrance"]
         np.clip(sat, 0, 1, out=sat)
         light += dl * weight * (light * (1 - light))
-        result[sl] = _u8(cv.cvtColor(cv.merge((hue, light, sat)), cv.COLOR_HLS2RGB) * 255.0)
+        result[sl] = _codes(
+            cv.cvtColor(cv.merge((hue, light, sat)), cv.COLOR_HLS2RGB) * white, white
+        )
     return result
 
 
 def _detail(frame, q, scale):
     src = frame
+    white = _white(frame)
+    factor = white / 255
     if q["chroma_noise"]:
         ycc = cv.cvtColor(src, cv.COLOR_RGB2YCrCb)
         for channel in (1, 2):
@@ -303,56 +317,84 @@ def _detail(frame, q, scale):
         src = cv.cvtColor(ycc, cv.COLOR_YCrCb2RGB)
         del ycc, c
     gray = _gray(src)
-    y = gray.copy()
+    y = gray
     if q["luma_noise"]:
-        smoothed = cv.bilateralFilter(y, 5, 12 + 37 * q["luma_noise"], 2.1)
-        y = cv.addWeighted(y, 1 - q["luma_noise"], smoothed, q["luma_noise"], 0)
+        # OpenCV's bilateral filter accepts float32 but not uint16. A two-row
+        # halo is sufficient for its 5-pixel kernel.
+        y = np.empty_like(gray)
+        value = q["luma_noise"]
+        for sl in _rows(gray):
+            top = max(0, sl.start - 2)
+            band = gray[top : sl.stop + 2].astype(np.float32)
+            smooth = cv.bilateralFilter(band, 5, factor * (12 + 37 * value), 2.1)
+            smooth = smooth[sl.start - top : sl.stop - top]
+            y[sl] = _codes(gray[sl].astype(np.float32) * (1 - value) + value * smooth, white)
+        del band, smooth
     if q["sharpen"]:
         gain = 1.55 * q["sharpen"]
         y = cv.addWeighted(y, 1 + gain, _blur(y, 0.72 * scale), -gain, 0)
     if q["global_texture"]:
         fine, medium = _blur(y, 0.73 * scale), _blur(y, 3.1 * scale)
-        y = cv.add(
-            y,
-            cv.addWeighted(
-                fine, q["global_texture"], medium, -q["global_texture"], 0, dtype=cv.CV_16S
-            ),
-            dtype=cv.CV_8U,
-        )
+        if y is gray:
+            y = gray.copy()
+        for sl in _rows(y):
+            delta = fine[sl].astype(np.float32) - medium[sl]
+            y[sl] = _codes(y[sl] + q["global_texture"] * delta, white)
         del fine, medium
     if q["structure"]:
         gain = 0.78 * q["structure"]
         y = cv.addWeighted(y, 1 + gain, _blur(y, 14 * scale), -gain, 0)
     if q["dehaze"]:
         amount = q["dehaze"]
-        dark = cv.min(src[:, :, 0], cv.min(src[:, :, 1], src[:, :, 2]))
+        dark = np.empty_like(gray)
+        for sl in _rows(src):
+            dark[sl] = np.min(src[sl], axis=2)
         dark = cv.erode(dark, np.ones((9, 9), np.uint8))
         y = cv.addWeighted(
-            y, 1 + 0.20 * amount, _blur(dark, 10 * scale), -0.4 * amount, -8 * amount
+            y, 1 + 0.20 * amount, _blur(dark, 10 * scale), -0.4 * amount, -8 * factor * amount
         )
-    delta = cv.subtract(y, gray, dtype=cv.CV_16S)
-    result = np.empty_like(frame)
+        del dark
+    if y is gray:
+        return src
+    # A chroma-adjusted source is private, so it can also hold the output.
+    result = src if src is not frame else np.empty_like(frame)
     for sl in _rows(frame):
-        result[sl] = np.clip(src[sl].astype(np.int16) + delta[sl, :, None], 0, 255)
+        delta = y[sl].astype(np.int32) - gray[sl]
+        result[sl] = np.clip(src[sl] + delta[:, :, None], 0, white)
     return result
 
 
 def _background_blur(frame, mask, radius):
-    # Normalized blur excludes foreground colours and limits colour bleeding
-    # onto the background at silhouettes. Work at reduced scale for large radii.
+    # Background-only normalized convolution. Short radii use overlapping
+    # float strips. For broad blur, work on a smaller masked signal.
     h, w = mask.shape
     scale = max(1, int(radius / 4))
-    size = (max(1, w // scale), max(1, h // scale))
     matte = cv.bitwise_not(mask)
-    alpha = cv.resize(matte, size, interpolation=cv.INTER_AREA).astype(np.float32)
-    soft = cv.GaussianBlur(alpha, (0, 0), radius / scale)
     out = np.empty_like(frame)
+    white = _white(frame)
+    if scale == 1:
+        margin = int(np.ceil(4 * radius))
+        for sl in _rows(frame):
+            top = max(0, sl.start - margin)
+            region = slice(top, sl.stop + margin)
+            keep = slice(sl.start - top, sl.stop - top)
+            a = matte[region].astype(np.float32) / 255
+            den = np.maximum(cv.GaussianBlur(a, (0, 0), radius)[keep], 1e-6)
+            for i in range(3):
+                plane = cv.GaussianBlur(frame[region, :, i] * a, (0, 0), radius)[keep]
+                out[sl, :, i] = _codes(plane / den, white)
+        return out
+    size = (max(1, w // scale), max(1, h // scale))
+    alpha = cv.resize(matte, size, interpolation=cv.INTER_AREA).astype(np.float32)
+    den = np.maximum(cv.GaussianBlur(alpha, (0, 0), radius / scale), 1)
+    del alpha
     for i in range(3):
-        layer = cv.multiply(frame[:, :, i], matte, scale=1 / 255)
+        layer = cv.copyTo(frame[:, :, i], matte)
         small = cv.resize(layer, size, interpolation=cv.INTER_AREA).astype(np.float32)
-        den = np.maximum(soft, 1)
+        del layer
         plane = cv.GaussianBlur(small, (0, 0), radius / scale) * 255 / den
-        out[:, :, i] = cv.resize(_u8(plane), (w, h))
+        out[:, :, i] = cv.resize(_codes(plane, white), (w, h))
+        del small, plane
     return out
 
 
@@ -362,6 +404,8 @@ def _portrait(frame, q, parts, scale):
     h, w = frame.shape[:2]
     if parts.shape != (h, w):
         parts = cv.resize(parts, (w, h), interpolation=cv.INTER_NEAREST)
+    white = _white(frame)
+    factor = white / 255
     mask = (parts > 0).astype(np.uint8) * 255
     bg = frame
     if q["bg_blur"]:
@@ -369,48 +413,48 @@ def _portrait(frame, q, parts, scale):
     if q["bg_pixel"]:
         size = max(2, round(scale * (5 + 56 * q["bg_pixel"])))
         bg = _pixel(bg, size)
-    if q["bg_bw"]:
-        mono = cv.cvtColor(_gray(bg), cv.COLOR_GRAY2RGB)
-        bg = cv.addWeighted(bg, 1 - q["bg_bw"], mono, q["bg_bw"], 0)
-        del mono
     mask = _blur(mask, 2.8 * scale)
     halo = _blur(mask, 16 * scale) if q["rim_light"] else None
     out = np.empty_like(frame)
     for sl in _rows(frame):
         a = mask[sl, :, None].astype(np.float32) / 255
         far = bg[sl].astype(np.float32)
-        far += np.array([34, 3, -34], np.float32) * q["bg_warm"]
+        if q["bg_bw"]:
+            far += q["bg_bw"] * (_gray(far)[:, :, None] - far)
+        far += np.array([34, 3, -34], np.float32) * (q["bg_warm"] * factor)
         far *= 1 - 0.63 * q["bg_dim"] - 0.20 * q["flash"]
         near = frame[sl].astype(np.float32)
         lift = 0.28 * q["flash"] + 0.45 * q["subject_light"]
-        near += lift * ((255 - near) if lift > 0 else near)
+        near += lift * ((white - near) if lift > 0 else near)
         if q["flash"]:
-            near += q["flash"] * np.array([3, 5, 10], np.float32)
+            near += q["flash"] * factor * np.array([3, 5, 10], np.float32)
         image = a * near + (1 - a) * far
         if halo is not None:
             rim = abs(a - halo[sl, :, None] / np.float32(255))
-            image += rim * np.array([212, 165, 104], np.float32) * q["rim_light"]
-        out[sl] = _u8(image)
+            image += rim * np.array([212, 165, 104], np.float32) * (q["rim_light"] * factor)
+        out[sl] = _codes(image, white)
     return out
 
 
 def _film(frame, q, scale):
     h, w = frame.shape[:2]
+    white = _white(frame)
+    factor = white / 255
     if q["dispersion"]:
-        channels = cv.split(frame)
         shift = max(1, int(6 * q["dispersion"] * scale))
-
-        def _move(layer, dx):
-            warp = np.float32([[1, 0, dx], [0, 1, 0]])
-            return cv.warpAffine(layer, warp, (w, h), borderMode=cv.BORDER_REFLECT_101)
-
-        frame = cv.merge((_move(channels[0], shift), channels[1], _move(channels[2], -shift)))
-        del channels
+        displaced = np.empty_like(frame)
+        for sl in _rows(frame):
+            band = cv.copyMakeBorder(frame[sl], 0, 0, shift, shift, cv.BORDER_REFLECT_101)
+            displaced[sl, :, 0] = band[:, :w, 0]
+            displaced[sl, :, 1] = frame[sl, :, 1]
+            displaced[sl, :, 2] = band[:, 2 * shift :, 2]
+        frame = displaced
+        del displaced, band
     if q["diffusion"]:
         value = q["diffusion"] * 0.84
         frame = cv.addWeighted(frame, 1 - value, _blur(frame, 3.5 * scale), value, 0)
     if q["halation"] or q["bloom"]:
-        peak = cv.subtract(_gray(frame), 150)
+        peak = cv.subtract(_gray(frame), 150 * factor)
         if q["bloom"]:
             light = _blur(peak, 19 * scale)
         if q["halation"]:
@@ -423,43 +467,55 @@ def _film(frame, q, scale):
     for sl in _rows(frame):
         values = frame[sl].astype(np.float32)
         if q["bloom"]:
-            values += light[sl, :, None] * q["bloom"] * 1.35 * (1 - values / 255.0)
+            values += light[sl, :, None] * q["bloom"] * 1.35 * (1 - values / white)
         if q["halation"]:
             values += red[sl, :, None] * np.array([1.5, 0.47, 0.12], np.float32) * q["halation"]
         if q["light_leak"]:
             leak = np.exp(
                 -2.2 * (x + 1.1 - 0.14 * y[sl]) ** 2 - 0.88 * (y[sl] + 0.55) ** 2
             ) + 0.18 * np.exp(-78 * (x + 0.76 - y[sl] * 0.06) ** 2)
-            values += leak[:, :, None] * np.array([185, 75, 12], np.float32) * q["light_leak"]
+            values += (
+                leak[:, :, None] * np.array([185, 75, 12], np.float32) * (q["light_leak"] * factor)
+            )
         if q["vignette"]:
             amount = np.minimum(1, (x * x + y[sl] ** 2) * 0.6) ** 1.65 * q["vignette"]
-            values -= amount[:, :, None] * (values if q["vignette"] > 0 else 255 - values) * 0.83
+            values -= amount[:, :, None] * (values if q["vignette"] > 0 else white - values) * 0.83
         if q["grain"]:
             noise = rng.standard_normal(values.shape[:2], dtype=np.float32)
-            values += noise[:, :, None] * (q["grain"] * 19)
+            values += noise[:, :, None] * (q["grain"] * 19 * factor)
         if q["flicker"]:
             freq = max(3, round(scale * 4))
             scan = np.cos(
                 np.arange(sl.start, sl.stop, dtype=np.float32) * np.float32(2 * np.pi / freq)
             )
             values *= 1 + ((scan[:, None, None] - 0.5) * 0.17 * q["flicker"])
-        out[sl] = _u8(values)
+        out[sl] = _codes(values, white)
     return out
 
 
 def _creative(frame, q, scale):
     h, w = frame.shape[:2]
+    white = _white(frame)
     if q["motion"]:
         width = 2 * max(1, round(20 * scale * q["motion"])) + 1
         frame = cv.blur(frame, (width, 1))
     if q["zoom_blur"]:
         center = ((w - 1) * 0.5, (h - 1) * 0.5)
-        accum = np.zeros_like(frame, dtype=np.uint16)
-        for i in range(10):
-            warp = cv.getRotationMatrix2D(center, 0, 1 + 0.014 * i * q["zoom_blur"])
-            accum += cv.warpAffine(frame, warp, (w, h), borderMode=cv.BORDER_REFLECT_101)
-        frame = cv.convertScaleAbs(accum, alpha=0.1)
-        del accum
+        zoomed = np.empty_like(frame)
+        matrices = [
+            cv.getRotationMatrix2D(center, 0, 1 + 0.014 * i * q["zoom_blur"]) for i in range(10)
+        ]
+        for sl in _rows(frame):
+            accum = np.zeros_like(frame[sl], dtype=np.float32)
+            for mat in matrices:
+                warp = mat.copy()
+                warp[1, 2] -= sl.start
+                accum += cv.warpAffine(
+                    frame, warp, (w, sl.stop - sl.start), borderMode=cv.BORDER_REFLECT_101
+                )
+            zoomed[sl] = _codes(accum * 0.1, white)
+        frame = zoomed
+        del zoomed, accum
     if q["gauss"]:
         frame = _blur(frame, max(0.55, 20 * q["gauss"] * scale))
     if q["pixelate"]:
@@ -472,35 +528,45 @@ def _creative(frame, q, scale):
             (max(1, round(w * factor)), max(1, round(h * factor))),
             interpolation=cv.INTER_AREA,
         )
+        small = small.astype(np.float32)
         for _ in range(2):
-            small = cv.bilateralFilter(small, 7, 45, 7)
-        ink = cv.LUT(small, _u8(np.round(np.arange(256) / 16) * 16))
+            small = cv.bilateralFilter(small, 7, 45 * (white / 255), 7)
+        # Intentional stylization into broad paint bands, independent of depth.
+        step = 16 * (white / 255)
+        ink = _codes(np.rint(small / step) * step, white)
         style = cv.resize(_blur(ink, 0.8), (w, h), interpolation=cv.INTER_CUBIC)
         frame = cv.addWeighted(frame, 1 - q["paint"], style, q["paint"], 0)
         del style, ink, small
     if q["poster"]:
         levels = round(3 + 22 * (1 - q["poster"]))
-        lut = _u8(np.rint(np.arange(256) / 255 * levels) * 255 / levels)
+        lut = _codes(np.rint(np.linspace(0, levels, white + 1)) * white / levels, white)
         frame = cv.LUT(frame, lut)
     if q["sketch"]:
         source = _gray(frame)
-        mono = cv.divide(source, cv.max(_blur(source, 6 * scale), 1), scale=236)
-        edge = cv.cvtColor(mono, cv.COLOR_GRAY2RGB)
-        frame = cv.addWeighted(frame, 1 - q["sketch"], edge, q["sketch"], 0)
+        mono = cv.divide(source, np.maximum(_blur(source, 6 * scale), 1), scale=236 * (white / 255))
+        sketch = np.empty_like(frame)
+        value = q["sketch"]
+        for sl in _rows(frame):
+            edge = cv.cvtColor(mono[sl], cv.COLOR_GRAY2RGB)
+            sketch[sl] = cv.addWeighted(frame[sl], 1 - value, edge, value, 0)
+        frame = sketch
+        del source, mono, sketch
     if q["negative"]:
         value = q["negative"]
-        frame = cv.LUT(frame, _u8((1.0 - 2 * value) * np.arange(256) + 255 * value))
+        frame = cv.LUT(
+            frame, _codes((1.0 - 2 * value) * np.arange(white + 1) + white * value, white)
+        )
     return frame
 
 
 @lru_cache(maxsize=32)
-def _look_tables(index):
+def _look_tables(index, white):
     _, anchors, dark, bright, chroma, red, green = _RECIPES[index - 1]
     gray_axis = np.array([red, green, 1 - red - green], np.float32)
     matrix = chroma * np.eye(3, dtype=np.float32) + (1 - chroma) * gray_axis[None, :]
-    t = np.linspace(0, 1, 256)[:, None]
-    ramps = _curve(anchors)[:, None] + np.array(dark) * (1 - t) + np.array(bright) * t
-    return matrix, _u8(ramps).reshape(1, 256, 3)
+    t = np.linspace(0, 1, white + 1)[:, None]
+    ramps = _curve(anchors, white)[:, None] + np.array(dark) * (1 - t) + np.array(bright) * t
+    return matrix, _codes(ramps * (white / 255), white).reshape(1, -1, 3)
 
 
 _KEYS = {name: tuple(k for k, *_ in controls) for name, controls in GROUPS.items()}
@@ -509,6 +575,8 @@ _LIMITS = {k: (lo, hi) for rows in GROUPS.values() for k, _, lo, hi, _ in rows}
 
 def apply(img, p):
     """Run active operations, followed by a single strength-mixed look."""
+    if img.dtype not in (np.uint8, np.uint16):
+        raise TypeError("Expected uint8 or uint16 RGB pixels")
     q = {k: min(hi, max(lo, float(p.get(k, 0)))) / 100.0 for k, (lo, hi) in _LIMITS.items()}
     active = {name for name, keys in _KEYS.items() if any(q[k] for k in keys)}
     frame = img
@@ -546,7 +614,10 @@ def apply(img, p):
     look = int(p.get("look", 0))
     amount = max(0.0, min(1.0, float(p.get("strength", 80)) / 100))
     if 0 < look < len(LOOKS) and amount:
-        matrix, lut = _look_tables(look)
-        processed = cv.LUT(cv.transform(frame, matrix), lut)
-        frame = cv.addWeighted(frame, 1 - amount, processed, amount, 0)
+        matrix, lut = _look_tables(look, _white(frame))
+        result = np.empty_like(frame)
+        for sl in _rows(frame):
+            processed = cv.LUT(cv.transform(frame[sl], matrix), lut)
+            result[sl] = cv.addWeighted(frame[sl], 1 - amount, processed, amount, 0)
+        frame = result
     return frame

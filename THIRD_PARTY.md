@@ -11,7 +11,7 @@ retains its upstream terms and notices.
 
 The integration uses [darktable on Flathub](https://flathub.org/apps/org.darktable.Darktable)
 and its [Lua API](https://docs.darktable.org/lua/stable/). The tested Flatpak
-supplies Python 3.14 on Linux x86-64, GTK 3, PyGObject, GdkPixbuf, Cairo and [ExifTool](https://exiftool.org/). The plugin calls the bundled ExifTool executable locally to read source tags, write staged copies and verify metadata. It does not redistribute the executable.
+supplies Python 3.14 on Linux x86-64, GTK 3, PyGObject, GdkPixbuf, Cairo and [ExifTool](https://exiftool.org/). The plugin calls the bundled ExifTool executable locally to read source tags, write staged copies and verify metadata. It does not redistribute the executable. The bundled guangyan.config defines an XMP namespace for decoded ARW parameters. The runtime also provides [LittleCMS 2](https://www.littlecms.com/) for RGB16 ICC conversion via the system shared library.
 These components stay in the host application and its runtime. The text tool
 can use an installed copy of [Noto Sans CJK](https://github.com/notofonts/noto-cjk/blob/main/Sans/LICENSE)
 under the SIL Open Font License 1.1.

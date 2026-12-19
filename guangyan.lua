@@ -25,15 +25,19 @@ return function(root)
       os.remove(dir..'/'..file)
     end
     local fmt = dt.new_format("png")
-    fmt.bpp = 8
+    fmt.bpp = 16
     fmt.max_width, fmt.max_height = 0, 0
     local path = dir..'/input.png'
     fmt:write_image(image,path,false)
     local f = io.open(path,'rb')
     if not f then error("darktable 未能导出临时 PNG") end
+    local header = f:read(26)
     local len = f:seek('end')
     f:close()
     if not len or len < 30 then error("临时 PNG 为空") end
+    if not header or header:byte(25) ~= 16 then
+      error("darktable 未生成 16 位 PNG，请检查导出格式")
+    end
     local source = image.path..'/'..image.filename
     -- If the original has no GPS fix, pass any location assigned in darktable.
     -- Do not interpolate private coordinates into command-line arguments.
@@ -116,9 +120,9 @@ return function(root)
     local box=dt.new_widget("box"){orientation="vertical",
       dt.new_widget("button"){label="打开光颜工作台",tooltip="预览、调节和保存副本。多选时在第一张上调节，同步应用到其余照片。",
         clicked_callback=function() M.run("edit") end},
-      dt.new_widget("button"){label="一键自然精修",tooltip="直接应用自然精修，再导入 PNG 副本。没有检测到人脸则跳过。",
+      dt.new_widget("button"){label="一键自然精修",tooltip="直接应用自然精修，再导入 16 位 PNG 副本。没有检测到人脸则跳过。",
         clicked_callback=function() M.run("quick") end},
-      dt.new_widget("label"){label="工作台  ·  JPG / TIFF / PNG"},
+      dt.new_widget("label"){label="工作台  ·  16 位 TIFF / PNG  ·  JPG"},
       dt.new_widget("label"){label="默认保留原片元数据及位置"}
     }
     dt.register_lib(name,"光颜 · AI 人像精修",true,false,{

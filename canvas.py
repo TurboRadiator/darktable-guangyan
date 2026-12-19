@@ -9,6 +9,9 @@ import numpy as np
 
 
 def pixbuf(rgb):
+    from rgbio import to8
+
+    rgb = to8(rgb)
     h, w = rgb.shape[:2]
     return GdkPixbuf.Pixbuf.new_from_bytes(
         GLib.Bytes.new(rgb.tobytes()), GdkPixbuf.Colorspace.RGB, False, 8, w, h, 3 * w

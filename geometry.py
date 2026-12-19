@@ -6,6 +6,7 @@ nearby edits do not stack as independent resampling passes. No learned
 generation or changes to the underlying face/pose detections.
 """
 
+from collections import deque
 import math
 import cv2
 import numpy as np
@@ -237,6 +238,8 @@ class _Flow:
         gray = cv2.cvtColor(
             cv2.resize(img[t:b, l:r], size, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY
         ).astype("f")
+        gain = 257.0 if img.dtype == np.uint16 else 1.0
+        gray /= gain
         skin = skin.astype("f")
 
         def local_mean(width):
@@ -245,7 +248,7 @@ class _Flow:
             return total / np.maximum(0.001, cv2.GaussianBlur(skin, (0, 0), sigma))
 
         crease = np.clip(local_mean(0.048) - local_mean(0.012), 0, 25)
-        self.light = 0.50 * crease * weight * _smooth((gray - 15) / 45)
+        self.light = (0.50 * gain) * crease * weight * _smooth((gray - 15) / 45)
 
     def commit(self, img, protect_bg):
         """Exponentiate the velocity and inverse-warp just the ROI in strips."""
@@ -284,20 +287,18 @@ class _Flow:
             xx, yy = gx + u, gy + v
             u += cv2.remap(u, xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             v += cv2.remap(v, xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        # Work from one unmodified source, even at strip boundaries.
-        src = img[t:b, l:r].copy()
+        # A remap reads at most its vertical displacement plus the cubic
+        # kernel radius away. Delay writes by that distance, instead of keeping
+        # a second full-resolution copy of the entire portrait or body ROI.
+        src = img[t:b, l:r]
         rh, rw = src.shape[:2]
-        if self.light is not None:
-            light = cv2.resize(np.rint(self.light).astype(np.uint8), (rw, rh))
-            if self.parts is not None:
-                light[(self.parts != 2) & (self.parts != 3)] = 0
-            for ch in range(3):
-                src[:, :, ch] = cv2.add(src[:, :, ch], light)
-            del light
         off = np.stack([u * self.mx, v * self.my], axis=-1)
+        margin = math.ceil(float(np.max(abs(off[..., 1])))) + 4
+        pending = deque()
+        rows = max(1, min(256, 420000 // rw))
         col = np.arange(rw, dtype="f")[None, :]
-        for j in range(0, rh, 256):
-            last = min(j + 256, rh)
+        for j in range(0, rh, rows):
+            last = min(j + rows, rh)
             row = np.arange(j, last, dtype="f")[:, None]
             field = cv2.warpAffine(
                 off,
@@ -315,9 +316,24 @@ class _Flow:
             field[:, :, 0] += col
             field[:, :, 1] += row
             warped = cv2.remap(src, field, None, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
+            if self.light is not None:
+                # Sample the correction in source coordinates. The correction
+                # stays float32 in native code units until the final addition.
+                coords = (field + 0.5) / np.float32([self.mx, self.my]) - 0.5
+                light = cv2.remap(self.light, coords, None, cv2.INTER_LINEAR)
+                if self.parts is not None:
+                    codes = cv2.remap(self.parts, field, None, cv2.INTER_NEAREST)
+                    light[(codes != 2) & (codes != 3)] = 0
+                lift = np.rint(light).astype(src.dtype)
+                for ch in range(3):
+                    warped[..., ch] = cv2.add(warped[..., ch], lift)
+                del coords, light, lift
             if self.parts is not None and protect_bg:
                 _lock_background(src, warped, self.parts, field, j, self.scale)
-            img[t + j : t + last, l:r] = warped
+            pending.append((j, last, warped))
+            while pending and (last == rh or pending[0][1] <= last - margin):
+                first, stop, pixels = pending.popleft()
+                src[first:stop] = pixels
         return img
 
 
@@ -564,7 +580,7 @@ def _body(img, pose, a, parts):
 
 
 def apply(img, faces, poses, p):
-    """RGB uint8 -> RGB uint8. Landmarks are in pixels, never normalized."""
+    """Keep RGB uint8 or uint16 depth. Landmarks are in pixels, never normalized."""
     use_face = len(faces) and any(p.get(k, 0) for k in FACE_KEYS)
     use_body = len(poses) and any(p.get(k, 0) for k in BODY_KEYS)
     if not (use_face or use_body):

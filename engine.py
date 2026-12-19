@@ -1,15 +1,14 @@
 """Guangyan render pipeline. Only rendered copies are ever written."""
 
 from pathlib import Path
-import io, os, tempfile, json
-from PIL import Image, ImageCms, ImageOps
+import os, tempfile, json
+from rgbio import read
 import cv2 as cv
 import numpy as np
 import geometry, skin, filters, layout, collage, profiles
 from export_copy import save_copy
 
 cv.setNumThreads(3)
-SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
 NATURAL = dict(
     smooth=26,
     even_skin=21,
@@ -108,21 +107,12 @@ TOOLS = [
 ]
 
 
-def read(path):
-    with Image.open(path) as raw:
-        src = ImageOps.exif_transpose(raw)
-        profile = src.info.get("icc_profile")
-        rgb = src.convert("RGB")
-        if profile:
-            icc = ImageCms.ImageCmsProfile(io.BytesIO(profile))
-            rgb = ImageCms.profileToProfile(rgb, icc, SRGB, outputMode="RGB")
-        return np.array(rgb)
-
-
 def brush(frame, original, strokes):
     if not strokes:
         return frame
     out = frame.copy()
+    white = np.iinfo(frame.dtype).max
+    factor = white // 255
     h, w = frame.shape[:2]
     for tool, size, amount, points, *extra in strokes:
         coords = np.rint(np.float32(points) * [w - 1, h - 1]).astype("int32")
@@ -158,9 +148,16 @@ def brush(frame, original, strokes):
         cv.circle(mask, tuple(pts[0]), r, 255, -1, cv.LINE_AA)
         if tool == 1:
             # Telea inpainting is for small blemishes, not object generation.
-            effect = cv.inpaint(patch, mask, min(7, max(2, r // 4)), cv.INPAINT_TELEA)
+            radius = min(7, max(2, r // 4))
+            if factor > 1:
+                # OpenCV accepts 16-bit inpaint only for single-channel input.
+                effect = cv.merge(
+                    [cv.inpaint(c, mask, radius, cv.INPAINT_TELEA) for c in cv.split(patch)]
+                )
+            else:
+                effect = cv.inpaint(patch, mask, radius, cv.INPAINT_TELEA)
         elif tool == 2:
-            effect = cv.bilateralFilter(patch, 13, 35, 7)
+            effect = cv.bilateralFilter(patch.astype("f"), 13, 35 * factor, 7)
         elif tool == 3:
             effect = cv.resize(
                 cv.resize(
@@ -172,12 +169,10 @@ def brush(frame, original, strokes):
                 interpolation=cv.INTER_NEAREST,
             )
         elif tool in (4, 5):
-            effect = cv.LUT(
-                patch,
-                np.clip(np.arange(256) * (1.32 if tool == 4 else 0.75), 0, 255).astype("uint8"),
-            )
+            effect = np.minimum(patch.astype("f") * (1.32 if tool == 4 else 0.75), white)
         elif tool == 9:
-            effect = np.full_like(patch, extra[0] if extra else [254, 248, 241])
+            ink = np.asarray(extra[0] if extra else [254, 248, 241], dtype=frame.dtype)
+            effect = ink * factor
         elif tool == 10:
             effect = original[top:bottom, left:right]
         else:
@@ -185,7 +180,7 @@ def brush(frame, original, strokes):
         a = cv.GaussianBlur(mask, (0, 0), max(0.5, r * (0.06 if tool in (1, 9) else 0.22))).astype(
             "f"
         )[:, :, None] * (t / 255)
-        patch[:] = np.rint(patch * (1 - a) + effect * a).astype("uint8")
+        patch[:] = np.clip(np.rint(patch * (1 - a) + effect * a), 0, white).astype(frame.dtype)
     return out
 
 
@@ -203,7 +198,10 @@ def render(rgb, analysis, settings):
     image = filters.apply(image, p)
     image = profiles.apply(image, p)
     image = brush(image, rgb, p.get("strokes"))
-    return np.ascontiguousarray(collage.apply(layout.apply(image, p), p))
+    result = np.ascontiguousarray(collage.apply(layout.apply(image, p), p))
+    if result.dtype != rgb.dtype:
+        raise ValueError("渲染过程中位深发生变化，已中止处理")
+    return result
 
 
 def write_json(path, data):

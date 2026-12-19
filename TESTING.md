@@ -1,6 +1,21 @@
-# v0.2.0 验证记录
+# v0.3.0 验证记录
 
-验证日期为 2026 年 12 月 19 日。测试机使用 Ubuntu 24.04 x86-64、Flathub darktable 5.6.2、Lua API 9.7、Python 3.14、MediaPipe 0.10.35 和 OpenCV 4.13。测试使用两张 [Google MediaPipe 公开样片](THIRD_PARTY.md) 和合成的空白图、渐变图、双人拼图。未用私人图库取样。
+验证日期为 2026 年 12 月 19 日。测试机使用 Ubuntu 24.04 x86-64、Flathub darktable 5.6.2、Lua API 9.7、Python 3.14、MediaPipe 0.10.35 和 OpenCV 4.13。测试使用两张 [Google MediaPipe 公开样片](THIRD_PARTY.md) 和合成的空白图、渐变图、双人拼图。公开测试脚本无需私人照片。另在本地复制两张经授权的 Sony α7R 原始文件，使用隔离图库和独立配置进行实测。所有原片、显影结果和私有色表均未收录。
+
+## v0.3.0 每通道 16 位 RGB
+
+公开源代码包在未安装可选色表的环境中运行全部 14 个测试脚本。另在安装本机色表的环境中走通 darktable、Lua、工作进程、写入、回读和图库分组。
+
+| 项目 | 验证结果 |
+|---|---|
+| 数值精度 | 无调整时，全部 65,536 档通道值逐值通过 PNG 与 TIFF 往返。28 款滤镜在渐变图上各保留至少 51,823 档绿色通道值 |
+| 编辑工具 | 16 位测试涵盖 97 个人像调节项、144 个调色端点、110 项布局和合成用例，以及画笔、遮罩、透明边缘、形变分片与 3D LUT |
+| 真实 ARW | 横竖各一张。分别保存 16 位 PNG 和 TIFF 后，逐通道比对当次显影输入，4 份未调色输出的差值均为 0。嵌入的 sRGB ICC 字节完全相同。OpenCV 与 FFmpeg 独立解码结果一致 |
+| 重复显影 | 横图的两次独立显影有 108 个通道值相差 1 个 16 位色阶，差异已存在于传入插件的图像中。对同一份输入保存两种格式，两组均得到相同的 RGB 字节和 ICC |
+| 实拍 3D LUT | 用本机 65 阶表处理一张 ARW。独立双精度三线性插值抽测 163,710 个通道值，最大绝对误差 1 个 16 位色阶 |
+| 元数据与隐私 | 两张 ARW 的相机、镜头、曝光、时间和分别 118、119 项 Sony 字段一致。XMP 参数记录分别回读 225、226 项，与原片选取的字段一致，含黑电平、白平衡、色彩矩阵。两张照片均无 GPS，另以模拟数据验证定位信息与隐私开关。两份原片的 SHA-256 不变 |
+
+以上逐值比对针对 darktable 显影后的 sRGB 图像和无损编码。RAW 马赛克、原片中的二进制数据、旧预览及超出 sRGB 的颜色无法由这些副本还原。开启调色或修图会主动改变像素。
 
 ## v0.2.0 人像、3D LUT 与导出
 
@@ -40,7 +55,11 @@ curl -fLsS https://storage.googleapis.com/mediapipe-assets/pose.jpg -o samples/p
 python3 install.py --verify
 for test in tests/check_*.py; do
   set -- "$PWD/samples"
-  if [ "$test" = tests/check_lut.py ]; then set -- --ffmpeg; fi
+  case "$test" in
+    tests/check_lut.py) set -- --temp-dir "$PWD/samples" --ffmpeg ;;
+    tests/check_filters16.py) set -- ;;
+    tests/check_layout16.py) set -- --temp-dir "$PWD/samples" ;;
+  esac
   flatpak run --unshare=network --command=python3 --env=OPENBLAS_NUM_THREADS=1 \
     org.darktable.Darktable -B -I -X utf8 "$PWD/$test" "$@" || exit 1
 done
@@ -71,4 +90,4 @@ done
 
 ## 未验证
 
-实际桌面复测使用公开 JPEG 与隔离配置。没有对私人 RAW、真实大批量图库、不同桌面缩放、全部 Wayland 会话、长时间连续运行或其它发行版做全面验证。眼镜反光、多人遮挡、纤细发丝和衣物轮廓需人工复核。对照 [功能范围](README.md) 查看输出位深和处理限制。
+本次完整 RAW 流程仅在两张 Sony α7R ARW 上实测。其他相机的完整 RAW 流程、真实大批量图库、不同桌面缩放、全部 Wayland 会话、长时间连续运行或其他发行版尚未全面验证。眼镜反光、多人遮挡、纤细发丝和衣物轮廓需人工复核。对照 [功能范围](README.md) 查看输出位深和处理限制。

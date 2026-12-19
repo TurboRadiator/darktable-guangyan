@@ -1,8 +1,10 @@
-"""Local portrait colour and texture tools. RGB uint8 in/out, no geometric edits.
+"""Local portrait colour and texture tools. RGB uint8 or uint16 in/out.
 
 Face Mesh indices are in image space. A person's adjustments are computed as
 bounded RGB corrections, never by scaling the original photograph up or down.
 Body skin and hair use the optional, image-wide selfie segmentation classes.
+Illumination models use continuous float32 values on a 0..255 scale. No
+rounding or depth conversion is needed until a correction reaches the output.
 """
 
 import cv2 as cv
@@ -476,7 +478,18 @@ def _face(result, face, s, parts):
     r = _Region(roi, (xy - np.array([x0, y0], np.float32)) * scale)
     if r.unit < 7.0:
         return
-    y, cr, cb = cv.split(cv.cvtColor(roi, cv.COLOR_RGB2YCrCb).astype(np.float32))
+    gain = 257.0 if target.dtype == np.uint16 else 1.0
+    if gain == 1.0:
+        y, cr, cb = cv.split(cv.cvtColor(roi, cv.COLOR_RGB2YCrCb).astype(np.float32))
+    else:
+        # OpenCV float YCrCb uses a 0.5 neutral point, even when the input
+        # scale is not 0..1. Retain the fractional code values on all planes.
+        continuous = roi.astype(np.float32)
+        continuous /= gain
+        y, cr, cb = cv.split(cv.cvtColor(continuous, cv.COLOR_RGB2YCrCb))
+        del continuous
+        cr += 127.5
+        cb += 127.5
     oval, mask, m_cr, m_cb = _masks(r, y, cr, cb, seg)
     delta = np.zeros(roi.shape, np.float32)
     _skin(s, r, mask, m_cr, m_cb, y, cr, cb, delta)
@@ -487,24 +500,41 @@ def _face(result, face, s, parts):
     # Prevent an extreme stack of individually sensible settings clipping.
     delta *= (1.0 / np.maximum(1.0, np.max(abs(delta), axis=2) / 72))[..., None]
     delta *= oval[..., None]
+    delta *= gain
+    maximum = 255.0 * gain
     if scale < 1.0:
-        # One float channel at a time instead of a full-resolution RGB buffer.
-        for channel in range(3):
-            d = cv.resize(delta[..., channel], target.shape[1::-1], interpolation=cv.INTER_LINEAR)
-            np.add(d, target[..., channel], out=d)
-            target[..., channel] = np.rint(np.clip(d, 0.0, 255.0, out=d), out=d)
+        # Upsample just the correction, in bounded bands. Keep the original
+        # full-resolution pixel (including its low bits) as the base.
+        h, w = target.shape[:2]
+        sx, sy = delta.shape[1] / w, delta.shape[0] / h
+        rows = max(1, 320000 // w)
+        for start in range(0, h, rows):
+            tile = target[start : start + rows]
+            transform = np.float32([[sx, 0, 0.5 * sx - 0.5], [0, sy, (start + 0.5) * sy - 0.5]])
+            d = cv.warpAffine(
+                delta,
+                transform,
+                (w, len(tile)),
+                flags=cv.INTER_LINEAR | cv.WARP_INVERSE_MAP,
+                borderMode=cv.BORDER_REPLICATE,
+            )
+            d += tile
+            tile[:] = np.rint(np.clip(d, 0.0, maximum, out=d), out=d)
     else:
         delta += target
-        target[:] = np.rint(np.clip(delta, 0.0, 255.0, out=delta), out=delta)
+        target[:] = np.rint(np.clip(delta, 0.0, maximum, out=delta), out=delta)
 
 
 def _body_hair(result, s, parts):
     # Work in stripes with a halo so memory stays bounded on full sensor files.
     h, w = result.shape[:2]
+    gain = 257.0 if result.dtype == np.uint16 else 1.0
+    maximum = 255.0 * gain
     sigma = max(1.0, min(h, w) * 0.004)
     halo = int(sigma * 4 + 4)
-    for start in range(0, h, 192):
-        end = min(start + 192, h)
+    rows = min(192, max(1, 480000 // w))
+    for start in range(0, h, rows):
+        end = min(start + rows, h)
         a, b = max(0, start - halo), min(h, end + halo)
         target = result[start:end]
         seg = parts[a:b]
@@ -515,22 +545,25 @@ def _body_hair(result, s, parts):
             )
             weight *= s["body_whiten"]
             old = target.astype(np.float32)
-            lift = np.array([17.0, 19.0, 23.0], np.float32)
-            target[:] = np.rint(
-                np.clip(old + weight[..., None] * (lift + 0.065 * (136 - old)), 0, 255)
-            )
+            lift = np.array([17.0, 19.0, 23.0], np.float32) * gain
+            old += weight[..., None] * (lift + 0.065 * (136 * gain - old))
+            target[:] = np.rint(np.clip(old, 0, maximum, out=old), out=old)
+            del old
         if (s["hair_tone"] or s["hair_depth"] or s["hair_gloss"]) and np.any(seg[cut] == 1):
             weight = _rise(_blur((seg == 1).astype(np.float32), sigma)[cut], 0.47, 0.97) * (
                 seg[cut] == 1
             )
             y = cv.cvtColor(target, cv.COLOR_RGB2GRAY).astype(np.float32)
+            y /= gain
             # Fade at pure black and put sheen on the brighter strands.
             f = 0.22 + 0.78 * _rise(y, 0.0, 77.0)
             change = -s["hair_depth"] * 32 * (0.45 + 0.55 * f)
             change += s["hair_gloss"] * (33 * _rise(y, 45.0, 188.0) - 6)
             tint = np.array([30.0, 4.0, -25.0], np.float32) * s["hair_tone"]
             delta = weight[..., None] * (change[..., None] + f[..., None] * tint)
-            target[:] = np.rint(np.clip(target + delta, 0.0, 255.0))
+            delta *= gain
+            delta += target
+            target[:] = np.rint(np.clip(delta, 0.0, maximum, out=delta), out=delta)
 
 
 def apply(img, faces, poses, p):

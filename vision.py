@@ -59,7 +59,10 @@ class Detector:
         return self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
 
     def analyze(self, rgb):
-        rgb = scaled(rgb, 1800)
+        # Only the small ML input needs SRGB8. Render samples stay native.
+        from rgbio import to8
+
+        rgb = to8(scaled(rgb, 1800))
         h, w = rgb.shape[:2]
         frame = self.image(rgb)
         parts = self.seg.segment(self.image(scaled(rgb, 850))).category_mask.numpy_view().copy()
