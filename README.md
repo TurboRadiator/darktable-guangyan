@@ -2,11 +2,13 @@
 
 Local portrait retouching for darktable on Linux. A Lua panel opens a GTK editor with face and pose tracking, skin retouching, colour grading, manual brushes and batch processing. The interface is currently in Simplified Chinese. All image processing stays on your computer.
 
-**v0.1.0 · Linux x86-64 · darktable Flatpak · GPL-3.0-or-later**
+**v0.1.1 · Linux x86-64 · darktable Flatpak · GPL-3.0-or-later**
 
 光颜把人像精修接到 darktable 的暗房和灯箱里。打开照片后，点击「打开光颜工作台」，就能在同一张图上试妆、调脸型、校正体态、套滤镜和比较原图。点击「保存副本」会在原片旁边生成 PNG，导回当前图库并与原片分组。
 
 [所有控件](CONTROLS.md) · [验证记录](TESTING.md) · [第三方依赖和模型](THIRD_PARTY.md) · [许可证](LICENSE)
+
+**v0.1.1** 修复中文界面以 GB2312 解码 UTF-8 路径导致的 `surrogates not allowed`。通过 Git 安装的用户在原目录运行 `git pull --ff-only` 和 `python3 install.py --verify` 即可。旧窗口也可以直接重试。
 
 ## 安装和卸载
 

@@ -206,7 +206,7 @@ def render(rgb, analysis, settings):
 def save_copy(image, source):
     source = Path(source)
     stem = source.stem
-    while len(stem.encode()) > 200:
+    while len(os.fsencode(stem)) > 200:
         stem = stem[:-1]
     # Link only a fully written file, without replacing anything (including symlinks).
     with tempfile.NamedTemporaryFile(dir=source.parent, suffix=".part") as f:

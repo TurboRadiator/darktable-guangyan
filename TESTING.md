@@ -1,6 +1,14 @@
-# v0.1.0 验证记录
+# v0.1.1 验证记录
 
 验证日期为 2026 年 12 月 19 日。测试机使用 Ubuntu 24.04 x86-64、Flathub darktable 5.6.2、Lua API 9.7、Python 3.14、MediaPipe 0.10.35 和 OpenCV 4.13。测试使用两张 [Google MediaPipe 公开样片](THIRD_PARTY.md) 和合成的空白图、渐变图、双人拼图。未用私人图库取样。
+
+## v0.1.1 中文界面修复
+
+此前的测试线程继承了 `LC_ALL=C.UTF-8`。中文 darktable 启动的子进程可能只有 `LANG=zh_CN`，其文件系统编码是 GB2312。此时从中文目录导入 NumPy 会触发 `UnicodeEncodeError: surrogates not allowed`。错误出现在读入照片之前。
+
+用实际中文界面和独立图库复现了导入 0、失败 1。修复后，保留原进程并点击「打开光颜工作台」，成功保存和导入 1 张。重新启动同一测试配置并执行一键精修，再导入 1 张，两次都没有跳过或失败。图库复核确认两份副本与原片同组，原始文件的 SHA-256 保持不变。
+
+新版 Lua 在启动工作进程时明确使用 UTF-8。仍在运行的旧面板调用新版 Python 入口时，若检测到非 UTF-8 文件系统编码，会用原始参数字节在 UTF-8 模式下重新启动工作进程。此调整只影响光颜子进程。新增 `tests/check_locale.py` 覆盖中文插件目录、中英文混合路径、空格、单引号、旧启动方式、批量复用和重名保存。
 
 ## 怎样复测
 
@@ -13,7 +21,7 @@ curl -fLsS https://storage.googleapis.com/mediapipe-assets/pose.jpg -o samples/p
 python3 install.py --verify
 for test in tests/check_*.py; do
   flatpak run --unshare=network --command=python3 --env=OPENBLAS_NUM_THREADS=1 \
-    org.darktable.Darktable -B -I "$PWD/$test" "$PWD/samples" || exit 1
+    org.darktable.Darktable -B -I -X utf8 "$PWD/$test" "$PWD/samples" || exit 1
 done
 ```
 

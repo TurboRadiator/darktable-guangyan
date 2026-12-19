@@ -35,7 +35,9 @@ return function(root)
     f:close()
     if not len or len < 30 then error("临时 PNG 为空") end
     local source = image.path..'/'..image.filename
-    local cmd = "OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python3 -I -B " .. quote(root.."/main.py")
+    -- Some UI languages omit the charset. Python -I ignores PYTHONUTF8.
+    local cmd = "LC_ALL=C.UTF-8 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python3 -I -B -X utf8 "
+      .. quote(root.."/main.py")
       .. " "..quote(dir).." "..quote(source).." "..quote(mode).." "..tostring(count)
     local code = dt.control.execute(cmd)
     local result = read(dir..'/result')
