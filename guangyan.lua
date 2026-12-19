@@ -1,0 +1,123 @@
+-- Guangyan. Load from the user's luarc. No external-editor or host privileges.
+return function(root)
+  local dt = require "darktable"
+  local name = "guangyan"
+  local busy, installed = false, false
+  local M = {}
+  local function quote(s)
+    return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+  end
+  local function read(path)
+    local f = io.open(path, 'rb')
+    if not f then return nil end
+    local s = f:read('*a')
+    f:close()
+    return s
+  end
+  local function cleanup(dir)
+    for _, file in ipairs({'input.png','result','params.json','error','skip'}) do
+      os.remove(dir..'/'..file)
+    end
+    os.remove(dir)
+  end
+  local function run_one(image,dir,mode,count)
+    for _, file in ipairs({'input.png','result','error','skip'}) do
+      os.remove(dir..'/'..file)
+    end
+    local fmt = dt.new_format("png")
+    fmt.bpp = 8
+    fmt.max_width, fmt.max_height = 0, 0
+    local path = dir..'/input.png'
+    fmt:write_image(image,path,false)
+    local f = io.open(path,'rb')
+    if not f then error("darktable 未能导出临时 PNG") end
+    local len = f:seek('end')
+    f:close()
+    if not len or len < 30 then error("临时 PNG 为空") end
+    local source = image.path..'/'..image.filename
+    local cmd = "OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python3 -I -B " .. quote(root.."/main.py")
+      .. " "..quote(dir).." "..quote(source).." "..quote(mode).." "..tostring(count)
+    local code = dt.control.execute(cmd)
+    local result = read(dir..'/result')
+    local err = read(dir..'/error')
+    if err then error(err) end
+    if read(dir..'/skip') then return 'skip' end
+    if not result then
+      if code ~= 0 then error("运行失败，请运行 install.py --offline 检查依赖") end
+      return 'cancel'
+    end
+    local copy = dt.database.import(result)
+    if not copy then error("副本已保存，自动导入失败") end
+    copy:group_with(image)
+    copy.rating = image.rating
+    return 'done',copy
+  end
+  function M.run(mode, inputs)
+    if busy then dt.print("光颜正在处理，请稍候"); return end
+    local images = inputs or dt.gui.action_images
+    if #images==0 then dt.print("请先选择照片"); return end
+    local tmp = io.popen('mktemp -d /tmp/guangyan.XXXXXXXXXXXX','r')
+    local dir = tmp:read('*l')
+    tmp:close()
+    if not dir then dt.print("光颜无法创建临时目录"); return end
+    busy = true
+    local stop = false
+    local job = dt.gui.create_job("光颜 · AI 人像精修",true,function() stop=true end)
+    local done,skipped,failed,last,why = 0,0,0,nil,nil
+    local ok,err = pcall(function()
+      for i,img in ipairs(images) do
+        if stop then break end
+        dt.print("光颜 · 正在处理 "..i.." / "..#images)
+        local success,status,copy=pcall(run_one,img,dir,i==1 and mode or "reuse",#images)
+        if not success then
+          failed=failed+1
+          why=tostring(status):match("([^:]+)$") or tostring(status)
+          dt.print_error("Guangyan: "..tostring(status))
+          if i==1 and not read(dir..'/params.json') then break end
+        elseif status=='cancel' then stop=true; break
+        elseif status=='skip' then skipped=skipped+1
+        else done=done+1; last=copy end
+        job.percent=i/#images
+      end
+    end)
+    busy=false
+    cleanup(dir)
+    job.valid=false
+    if not ok then dt.print_error(tostring(err));dt.print("光颜 · 出错 "..tostring(err));return end
+    local msg=string.format("光颜 · 导入 %d 张，跳过 %d 张，失败 %d 张",done,skipped,failed)
+    if stop then msg="已取消 · "..msg end
+    if why then msg=msg.." · "..why end
+    dt.print(msg)
+    if last and #images==1 and dt.gui.current_view().id=="darkroom" then
+      dt.gui.views.darkroom.display_image(last)
+    end
+    return done,skipped,failed,last
+  end
+  function M.install()
+    if installed then return end
+    local box=dt.new_widget("box"){orientation="vertical",
+      dt.new_widget("button"){label="打开光颜工作台",tooltip="预览、调节和保存副本。多选时在第一张上调节，同步应用到其余照片。",
+        clicked_callback=function() M.run("edit") end},
+      dt.new_widget("button"){label="一键自然精修",tooltip="直接应用自然精修，再导入 PNG 副本。没有检测到人脸则跳过。",
+        clicked_callback=function() M.run("quick") end},
+      dt.new_widget("label"){label="原片保留  ·  同目录 PNG 副本"}
+    }
+    dt.register_lib(name,"光颜 · AI 人像精修",true,false,{
+      [dt.gui.views.lighttable]={"DT_UI_CONTAINER_PANEL_RIGHT_CENTER",91},
+      [dt.gui.views.darkroom]={"DT_UI_CONTAINER_PANEL_LEFT_CENTER",99}
+    },box,nil,nil)
+    dt.register_event(name,"shortcut",function() M.run("edit") end,"光颜 · 打开工作台")
+    installed=true
+    dt.print_log("Guangyan panel registered")
+  end
+  -- The script manager may run this file while GTK is still building the
+  -- main window. Wait for darktable's view-changed notification in that case.
+  if darktable_gui_safe or (darktable_gui_safe==nil and dt.gui.current_view().id=='lighttable') then
+    M.install()
+  else
+    dt.register_event(name.."_init","view-changed",function(_,_,view)
+      if view.id=="lighttable" or view.id=="darkroom" then M.install() end
+    end)
+  end
+  return M
+end

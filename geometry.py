@@ -1,0 +1,494 @@
+"""光颜 — landmark-driven local geometry, in screen coordinates.
+
+Positive control values move tissue *towards* the named effect. The field is a
+forward velocity. We integrate its negative for inverse sampling so multiple
+nearby edits do not stack as independent resampling passes. No learned
+generation or changes to the underlying face/pose detections.
+"""
+
+import math
+import cv2
+import numpy as np
+
+
+def _controls(*pairs):
+    # Leading + marks an effect that can only be increased.
+    return [
+        (key.lstrip("+"), name, 0 if key.startswith("+") else -100, 100, 0) for key, name in pairs
+    ]
+
+
+GROUPS = {
+    "面部重塑": _controls(
+        ("+auto_face", "自动重塑"),
+        ("slim", "瘦脸"),
+        ("v_face", "V 脸"),
+        ("jaw", "收下颌角"),
+        ("cheekbone", "收颧骨"),
+        ("chin", "下巴长度"),
+        ("forehead", "额头高度"),
+        ("head_size", "小头"),
+        ("face_length", "短脸"),
+        ("crown", "高颅顶"),
+        ("+contour", "流畅脸"),
+        ("left_face", "画面左侧收脸"),
+        ("right_face", "画面右侧收脸"),
+        ("+face_straight", "头部回正"),
+    ),
+    "眉眼": _controls(
+        ("eye_size", "眼睛大小"),
+        ("eye_width", "眼睛长度"),
+        ("eye_height", "睁眼幅度"),
+        ("eye_space", "眼距"),
+        ("eye_tilt", "眼尾角度"),
+        ("brow_height", "眉毛高度"),
+        ("brow_arch", "眉峰"),
+        ("brow_length", "眉毛长度"),
+        ("iris_size", "眼瞳大小"),
+    ),
+    "鼻唇": _controls(
+        ("nose_slim", "瘦鼻"),
+        ("nose_length", "鼻子长度"),
+        ("nose_wing", "收鼻翼"),
+        ("nose_tip", "小鼻头"),
+        ("mouth_width", "嘴巴宽度"),
+        ("mouth_height", "嘴巴上移"),
+        ("lip_fullness", "丰唇"),
+        ("upper_lip", "上唇厚度"),
+        ("lower_lip", "下唇厚度"),
+        ("+smile", "微笑"),
+    ),
+    "面部丰盈": _controls(
+        ("+plump", "整体丰盈"),
+        ("temple_full", "太阳穴"),
+        ("cheek_full", "苹果肌"),
+        ("hollow_full", "面颊凹陷"),
+        ("forehead_full", "额头饱满"),
+        ("chin_full", "下巴饱满"),
+    ),
+    "面部提拉": _controls(
+        ("+lift", "整体提拉"),
+        ("eye_lift", "眼尾提拉"),
+        ("cheek_lift", "苹果肌上提"),
+        ("jaw_lift", "下颌线提拉"),
+        ("corner_lift", "嘴角提拉"),
+    ),
+    "自动美体": _controls(
+        ("body_slim", "瘦身"),
+        ("waist", "细腰"),
+        ("shoulder", "肩宽"),
+        ("hip", "胯宽"),
+        ("arm", "瘦手臂"),
+        ("thigh", "瘦大腿"),
+        ("calf", "瘦小腿"),
+        ("leg_length", "长腿"),
+        ("neck_slim", "细脖子"),
+    ),
+    "姿态优化": _controls(
+        ("+posture", "自动体态"),
+        ("+level_shoulders", "平衡双肩"),
+        ("neck_length", "天鹅颈"),
+        ("+straighten", "躯干回正"),
+        ("trapezius", "平肩"),
+        ("+head_align", "头肩对齐"),
+    ),
+}
+_BODY_GROUPS = {"自动美体", "姿态优化"}
+BODY_KEYS = frozenset(k for g, items in GROUPS.items() if g in _BODY_GROUPS for k, *_ in items)
+FACE_KEYS = frozenset(k for g, items in GROUPS.items() if g not in _BODY_GROUPS for k, *_ in items)
+
+
+def _smooth(x):
+    x = np.clip(x, 0, 1)
+    return x * x * (3 - 2 * x)
+
+
+class _Flow:
+    """Bounded, resolution-independent field in a local orthonormal frame."""
+
+    def __init__(self, img, origin, scale, unit_x, bbox, density, parts):
+        self.origin = origin
+        self.unit_x = unit_x
+        self.scale = scale
+        h, w = img.shape[:2]
+        x1, y1, x2, y2 = bbox
+        l, r = max(0, int(x1)), min(w, int(x2) + 1)
+        t, b = max(0, int(y1)), min(h, int(y2) + 1)
+        self.valid = r - l > 2 and b - t > 2
+        if not self.valid:
+            return
+        self.rect = (l, t, r, b)
+        ratio = min(1.0, density / scale, 700 / max(b - t, r - l))
+        self.w, self.h = max(2, round((r - l) * ratio)), max(2, round((b - t) * ratio))
+        self.mx, self.my = (r - l) / self.w, (b - t) / self.h
+        gx = (np.arange(self.w, dtype="f") + 0.5) * self.mx - 0.5 + l
+        gy = (np.arange(self.h, dtype="f") + 0.5) * self.my - 0.5 + t
+        px = (gx[None, :] - origin[0]) / scale
+        py = (gy[:, None] - origin[1]) / scale
+        c, s = unit_x
+        self.x, self.y = c * px + s * py, -s * px + c * py
+        self.u, self.v = np.zeros_like(self.x), np.zeros_like(self.x)
+        self.parts = None if parts is None else parts[t:b, l:r]
+
+    def project(self, pts):
+        c, s = self.unit_x
+        return (pts - self.origin) @ np.array([[c, -s], [s, c]], dtype="f") / self.scale
+
+    def brush(self, center, rx, ry, dx=0.0, dy=0.0, zx=0.0, zy=0.0, twist=0.0):
+        """Compact C1 elliptical falloff, translation, anisotropic gain and rotation."""
+        if not (dx or dy or zx or zy or twist):
+            return
+        x, y = self.x - center[0], self.y - center[1]
+        a = _smooth(1 - (x / rx) ** 2 - (y / ry) ** 2)
+        self.u += a * (dx + zx * x - twist * y)
+        self.v += a * (dy + zy * y + twist * x)
+
+    def pinch(self, a, b, radius, strength):
+        """Squeeze only across the axis of a visible arm/leg. Ease past joints."""
+        if not strength:
+            return
+        d = b - a
+        length = math.hypot(*d)
+        if length < 0.12:
+            return
+        c, s = d / length
+        x = self.x - (a[0] + b[0]) / 2
+        y = self.y - (a[1] + b[1]) / 2
+        along, across = x * c + y * s, y * c - x * s
+        # A lengthwise plateau tapers off at both ends of a limb.
+        t = _smooth((length * 0.5 + radius * 0.55 - np.abs(along)) / (radius * 0.97))
+        v = strength * across * t * _smooth(1 - (across / radius) ** 2)
+        self.u += s * v
+        self.v -= c * v
+
+    def commit(self, img):
+        """Exponentiate the velocity and inverse-warp just the ROI in strips."""
+        if not (np.any(self.u) or np.any(self.v)):
+            return img
+        l, t, r, b = self.rect
+        h, w = img.shape[:2]
+        # Fade near the ROI border unless the crop is the actual frame edge.
+        gx, gy = np.meshgrid(np.arange(self.w, dtype="f"), np.arange(self.h, dtype="f"))
+        pad = 0.13 * self.scale
+        opacity = np.ones_like(gx)
+        if l > 0:
+            opacity *= _smooth(gx * self.mx / pad)
+        if r < w:
+            opacity *= _smooth((self.w - 1 - gx) * self.mx / pad)
+        if t > 0:
+            opacity *= _smooth(gy * self.my / pad)
+        if b < h:
+            opacity *= _smooth((self.h - 1 - gy) * self.my / pad)
+        if self.parts is not None:
+            # Include a narrow ring outside the silhouette so the foreground
+            # can move inwards without leaving a second outline behind.
+            m = cv2.resize(self.parts, (self.w, self.h), interpolation=cv2.INTER_NEAREST)
+            if np.any(m):
+                outer = cv2.distanceTransform((m == 0).astype("uint8"), cv2.DIST_L2, 3)
+                opacity *= _smooth(1.25 - outer * min(self.mx, self.my) / (0.16 * self.scale))
+        c, s = self.unit_x
+        # Conservative bound on combined large edits.
+        opacity /= np.sqrt(1 + (self.u**2 + self.v**2) / (0.16**2))
+        u = -(c * self.u - s * self.v) * opacity * (self.scale / self.mx)
+        v = -(s * self.u + c * self.v) * opacity * (self.scale / self.my)
+        peak = max(float(np.max(abs(np.diff(a, axis=n)))) for a in (u, v) for n in (0, 1))
+        n = min(7, max(0, math.ceil(math.log2(max(1.0, peak / 0.16)))))
+        u, v = u / (1 << n), v / (1 << n)
+        for _ in range(n):
+            xx, yy = gx + u, gy + v
+            u += cv2.remap(u, xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            v += cv2.remap(v, xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        # Work from one unmodified source, even at strip boundaries.
+        src = img[t:b, l:r].copy()
+        rh, rw = src.shape[:2]
+        off = np.stack([u * self.mx, v * self.my], axis=-1)
+        col = np.arange(rw, dtype="f")[None, :]
+        for j in range(0, rh, 256):
+            last = min(j + 256, rh)
+            row = np.arange(j, last, dtype="f")[:, None]
+            field = cv2.warpAffine(
+                off,
+                np.array(
+                    [
+                        [1 / self.mx, 0, 0.5 / self.mx - 0.5],
+                        [0, 1 / self.my, (j + 0.5) / self.my - 0.5],
+                    ],
+                    "f",
+                ),
+                (rw, last - j),
+                flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                borderMode=cv2.BORDER_REPLICATE,
+            )
+            field[:, :, 0] += col
+            field[:, :, 1] += row
+            img[t + j : t + last, l:r] = cv2.remap(
+                src, field, None, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101
+            )
+        return img
+
+
+def _face(img, f, a, parts):
+    if len(f) < 468 or not np.isfinite(f).all():
+        return
+    f = np.asarray(f, "f")[:, :2]
+    ex = f[263] - f[33]
+    span = math.hypot(*ex)
+    scale = max(
+        float(np.linalg.norm(f[454] - f[234])), float(np.linalg.norm(f[10] - f[152])) * 0.73
+    )
+    if span < 6 or scale < 20 or scale > 3 * max(img.shape):
+        return
+    ex = ex / span
+    origin = (f[10] + f[152]) * 0.5
+    x, y = origin
+    # Extra upper margin covers hair and scalp for the crown / head controls.
+    R = scale * 1.52
+    flow = _Flow(img, origin, scale, ex, (x - R, y - R, x + R, y + R), 226, parts)
+    if not flow.valid:
+        return
+    q = flow.project(f)
+    brush = flow.brush
+    auto, plump, lift = a["auto_face"], a["plump"], a["lift"]
+    angle = math.atan2(ex[1], ex[0])
+    # Never attempt a large rotation from an upside-down/sideways detection.
+    if abs(angle) < 0.75:
+        brush(
+            (0, -0.10), 0.89, 1.24, twist=-0.65 * np.clip(angle, -0.135, 0.135) * a["face_straight"]
+        )
+    size = -0.115 * a["head_size"]
+    brush((0, -0.10), 1.13, 1.35, zx=size, zy=size)
+    brush(q[10] - (0, 0.20), 0.68, 0.47, dy=-0.085 * a["crown"])
+    brush(q[10], 0.49, 0.35, dy=-0.067 * a["forehead"])
+    brush(q[152], 0.29, 0.27, dy=0.066 * a["chin"])
+    brush((0, 0.37), 0.65, 0.56, dy=-0.060 * a["face_length"])
+    forehead = a["forehead_full"] + 0.45 * plump
+    brush(q[10] + (0, 0.12), 0.48, 0.29, dy=-0.03 * forehead, zx=0.07 * forehead)
+    chin = a["chin_full"] + 0.25 * plump
+    brush(q[152] - (0, 0.06), 0.26, 0.21, zx=0.14 * chin, zy=0.09 * chin)
+    # User's left/right correspond to what is seen on the screen.
+    for sign, ids in (
+        (-1, (127, 234, 132, 172, 150, 33, 133, 105, 70, 61, 98, 50, 468)),
+        (1, (356, 454, 361, 397, 379, 263, 362, 334, 300, 291, 327, 280, 473)),
+    ):
+        temple, cheek, mid, jaw, low, outer, inner, brow, tail, lip, wing, apple, iris = ids
+        side = a["left_face"] if sign < 0 else a["right_face"]
+        # Scale the contour response down on the foreshortened side.
+        ratio = float(np.clip(abs(q[cheek, 0] - q[1, 0]) / 0.42, 0.25, 1.0))
+        thin = a["slim"] + 0.34 * auto + side
+        vface = a["v_face"] + 0.16 * auto
+        brush((q[mid] + q[jaw]) / 2, 0.34, 0.40, dx=-sign * 0.058 * thin * ratio)
+        brush(q[jaw], 0.26, 0.24, dx=-sign * 0.052 * a["jaw"] * ratio)
+        brush(q[cheek], 0.24, 0.24, dx=-sign * 0.042 * a["cheekbone"] * ratio)
+        brush(q[low], 0.26, 0.27, dx=-sign * 0.044 * vface * ratio, dy=-0.008 * vface)
+        # Smooth departures from a local quadratic contour instead of forcing
+        # the two sides of the face to look identical.
+        curve = a["contour"] + 0.36 * auto
+        if curve:
+            row = (
+                [162, 127, 234, 93, 132, 58, 172, 136, 150, 149, 176]
+                if sign < 0
+                else [389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400]
+            )
+            for i in range(2, len(row) - 2):
+                k = q[row[i]]
+                delta = (q[row[i - 2]] + q[row[i + 2]]) / 2 - k
+                brush(
+                    k,
+                    0.14,
+                    0.14,
+                    dx=float(delta[0]) * 0.42 * curve,
+                    dy=float(delta[1]) * 0.28 * curve,
+                )
+        blow = a["temple_full"] + 0.50 * plump
+        brush(q[temple] - (0, 0.055), 0.23, 0.23, dx=sign * 0.040 * blow * ratio)
+        fullness = a["cheek_full"] + 0.50 * plump
+        brush(
+            q[apple], 0.23, 0.20, dx=sign * 0.014 * fullness, zx=0.14 * fullness, zy=0.12 * fullness
+        )
+        brush(q[mid], 0.20, 0.17, dx=sign * 0.032 * (a["hollow_full"] + 0.42 * plump) * ratio)
+        pulled = a["jaw_lift"] + 0.63 * lift + 0.10 * auto
+        brush((q[jaw] + q[low]) / 2, 0.30, 0.30, dy=-0.049 * pulled, dx=-sign * 0.012 * pulled)
+        pulled = a["cheek_lift"] + 0.53 * lift + 0.12 * auto
+        brush((q[apple] + q[mid]) / 2, 0.25, 0.24, dx=sign * 0.019 * pulled, dy=-0.042 * pulled)
+        eye = (q[outer] + q[inner]) / 2
+        ew = float(np.clip(np.linalg.norm(q[outer] - q[inner]), 0.11, 0.26))
+        mag = 0.205 * (a["eye_size"] + 0.19 * auto)
+        brush(
+            eye,
+            1.03 * ew,
+            0.72 * ew,
+            dx=sign * 0.03 * a["eye_space"],
+            zx=mag + 0.22 * a["eye_width"],
+            zy=mag + 0.34 * a["eye_height"],
+            twist=-sign * 0.24 * a["eye_tilt"],
+        )
+        brush(q[outer], ew * 0.75, ew * 0.65, dy=-0.025 * (a["eye_lift"] + 0.36 * lift))
+        if iris < len(q):
+            gain = 0.20 * a["iris_size"]
+            brush(q[iris], ew * 0.36, ew * 0.36, zx=gain, zy=gain)
+        brush(q[brow], 0.215, 0.126, dy=-0.038 * a["brow_height"])
+        brush(q[brow], 0.092, 0.10, dy=-0.024 * a["brow_arch"])
+        brush(q[tail], 0.14, 0.13, dx=sign * 0.035 * a["brow_length"])
+        brush(q[wing], 0.085, 0.11, dx=-sign * 0.026 * a["nose_wing"])
+        brush(
+            q[lip],
+            0.128,
+            0.125,
+            dx=sign * 0.020 * a["smile"],
+            dy=-0.031 * a["smile"] - 0.022 * (a["corner_lift"] + 0.36 * lift),
+        )
+    brush((q[6] + q[2]) / 2, 0.20, 0.25, zx=-0.23 * (a["nose_slim"] + 0.12 * auto))
+    brush(q[2], 0.16, 0.18, dy=0.036 * a["nose_length"])
+    tip = -0.23 * a["nose_tip"]
+    brush(q[1], 0.092, 0.093, zx=tip, zy=tip)
+    mouth = (q[13] + q[14]) / 2
+    brush(
+        mouth,
+        0.345,
+        0.20,
+        zx=0.24 * a["mouth_width"],
+        dy=-0.035 * a["mouth_height"],
+        zy=0.34 * a["lip_fullness"],
+    )
+    brush(q[0], 0.16, 0.064, dy=-0.017 * a["upper_lip"])
+    brush(q[17], 0.16, 0.064, dy=0.017 * a["lower_lip"])
+    flow.commit(img)
+
+
+def _body(img, pose, a, parts):
+    """Pose tools work in the image plane. Skip occluded or missing limb pairs."""
+    pose = np.asarray(pose, "f")
+    if pose.shape != (33, 4):
+        return
+    ok = np.isfinite(pose).all(axis=1) & (pose[:, 2] >= 0.48) & (pose[:, 3] >= 0.5)
+    pts = pose[:, :2]
+    h, w = img.shape[:2]
+    ok &= (
+        (pts[:, 0] > -0.06 * w)
+        & (pts[:, 0] < 1.06 * w)
+        & (pts[:, 1] > -0.06 * h)
+        & (pts[:, 1] < 1.06 * h)
+    )
+    if not (ok[11] and ok[12]):
+        return
+    origin = (pts[11] + pts[12]) / 2
+    scale = math.hypot(*(pts[11] - pts[12]))
+    if scale < 20 or scale > 1.6 * max(img.shape):
+        return
+    x0, y0 = pts[ok].min(axis=0)
+    x1, y1 = pts[ok].max(axis=0)
+    b = (x0 - 1.11 * scale, y0 - 1.13 * scale, x1 + 1.11 * scale, y1 + 0.84 * scale)
+    flow = _Flow(img, origin, scale, (1.0, 0.0), b, 132, parts)
+    if not flow.valid:
+        return
+    q = flow.project(pts)
+    # Shoulder span is the unit of length for all body controls.
+    base = a["body_slim"]
+    auto = a["posture"]
+    shoulders = q[11] - q[12]
+    front = abs(float(shoulders[0])) > 0.65
+    has_hips = ok[23] and ok[24] and np.mean(q[23:25, 1]) > 0.45
+    brush = flow.brush
+    sides = ((11, 13, 15, 23, 25, 27), (12, 14, 16, 24, 26, 28))
+    if has_hips:
+        hip = (q[23] + q[24]) / 2
+        if front:
+            lateral = np.clip(hip[0], -0.18, 0.18)
+            k = a["straighten"] + 0.52 * auto
+            # Smooth parallel translation (head plus shoulders), anchored at hips.
+            x = flow.x - hip[0] * np.clip(flow.y / hip[1], 0, 1)
+            envelope = _smooth(1 - (x / 1.26) ** 2) * _smooth((hip[1] - flow.y) / hip[1])
+            flow.u += 0.68 * lateral * k * envelope
+            brush(hip, 0.89, 0.54, zx=0.16 * a["hip"] - 0.09 * base)
+        if a["leg_length"]:
+            # Lengthen projected vertical legs only. Never extrapolate ankles
+            # from a seated subject or from a head-and-shoulders portrait.
+            standing = [
+                q[ank]
+                for _, _, _, k, knee, ank in sides
+                if ok[ank]
+                and ok[knee]
+                and q[ank, 1] > q[knee, 1] + 0.28
+                and q[knee, 1] > q[k, 1] + 0.28
+            ]
+            if standing:
+                ankle = np.mean(standing, axis=0)
+                reach = ankle[1] - hip[1]
+                width = max(0.95, max(abs(t[0] - ankle[0]) for t in standing) + 0.60)
+                mix = np.clip((flow.y - hip[1]) / reach, 0, 1)
+                axis = hip[0] * (1 - mix) + ankle[0] * mix
+                strength = _smooth(1 - ((flow.x - axis) / (width * 1.35)) ** 2)
+                # Endpoints ease off beyond the body. Prefer lifting the waist
+                # if the feet are already very close to the crop.
+                floor = float(np.clip((h - y1) / scale, 0, 0.3) / 0.3)
+                amount = (mix - (1 - 0.58 * floor)) * min(0.19, 0.092 * reach)
+                envelope = _smooth((flow.y + 0.12) / hip[1]) * _smooth(
+                    (ankle[1] + 0.56 - flow.y) / 0.58
+                )
+                flow.v += strength * amount * envelope * a["leg_length"]
+    for sh, elbow, wrist, pel, knee, ank in sides:
+        sign = 1 if q[sh, 0] > 0 else -1
+        if front:
+            k = a["level_shoulders"] + 0.66 * auto
+            dy = -0.72 * float(np.clip(q[sh, 1], -0.15, 0.15)) * k
+            brush(q[sh], 0.51, 0.51, dx=sign * 0.065 * a["shoulder"], dy=dy)
+            # Pull the lateral shoulder up and soften the inner trapezius slope.
+            k = a["trapezius"] + 0.23 * auto
+            brush(q[sh] + (0, -0.07), 0.33, 0.29, dy=-0.048 * k)
+            brush(q[sh] * 0.51 - (0, 0.10), 0.19, 0.20, dy=0.034 * k)
+        if ok[pel] and q[pel, 1] > 0.45:
+            # A local inward push on each side avoids changing the centre of
+            # loose clothing. Partial torso detection can still use one side.
+            waist = 0.34 * q[sh] + 0.66 * q[pel]
+            waist[0] += sign * 0.045
+            brush(waist, 0.36, 0.51, dx=-sign * (0.09 * a["waist"] + 0.064 * base))
+            brush(0.63 * q[sh] + 0.37 * q[pel], 0.33, 0.44, dx=-sign * 0.038 * base)
+        if ok[elbow]:
+            flow.pinch(q[sh], q[elbow], 0.25, 0.285 * a["arm"] + 0.12 * base)
+            if ok[wrist]:
+                flow.pinch(q[elbow], q[wrist], 0.20, 0.195 * a["arm"] + 0.08 * base)
+        if ok[pel] and ok[knee]:
+            flow.pinch(q[pel], q[knee], 0.34, 0.245 * a["thigh"] + 0.13 * base)
+        if ok[knee] and ok[ank]:
+            flow.pinch(q[knee], q[ank], 0.26, 0.225 * a["calf"] + 0.10 * base)
+    if front and ok[0] and q[0, 1] < -0.16:
+        head = (q[7] + q[8]) / 2 if ok[7] and ok[8] else q[0]
+        if head[1] < -0.15:
+            middle = head * 0.46
+            brush(middle, 0.30, 0.26, zx=-0.19 * a["neck_slim"])
+            align = -0.58 * np.clip(head[0], -0.18, 0.18) * (a["head_align"] + 0.39 * auto)
+            length = -0.072 * (a["neck_length"] + 0.26 * auto)
+            # A flat inner plateau translates the whole head rigidly and
+            # leaves the eyes, nose, and mouth at the same relative spacing.
+            influence = _smooth(1.38 - ((flow.x - head[0]) / 0.64) ** 2)
+            influence *= _smooth((0.02 - flow.y) / max(0.18, -0.85 * head[1]))
+            influence *= _smooth((flow.y - head[1] + 0.95) / 0.4)
+            flow.u += align * influence
+            flow.v += length * influence
+    flow.commit(img)
+
+
+def apply(img, faces, poses, p):
+    """RGB uint8 -> RGB uint8. Landmarks are in pixels, never normalized."""
+    use_face = len(faces) and any(p.get(k, 0) for k in FACE_KEYS)
+    use_body = len(poses) and any(p.get(k, 0) for k in BODY_KEYS)
+    if not (use_face or use_body):
+        return img
+    a = {
+        key: min(hi, max(lo, float(p.get(key, 0)))) * 0.01
+        for group in GROUPS.values()
+        for key, _, lo, hi, _ in group
+    }
+    parts = p.get("_parts")
+    if parts is not None and parts.shape != img.shape[:2]:
+        parts = cv2.resize(parts, img.shape[1::-1], interpolation=cv2.INTER_NEAREST)
+    result = img.copy()
+    # Face details before posture — moving the head first would invalidate
+    # sub-pixel positioning of the eyes and lips.
+    if use_face:
+        for f in faces:
+            _face(result, f, a, parts)
+    if use_body:
+        for pose in poses:
+            _body(result, pose, a, parts)
+    return result
