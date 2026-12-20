@@ -1,33 +1,26 @@
 # 光颜 · Guangyan for darktable
 
-Local portrait retouching for darktable on Linux. A Lua panel opens a GTK editor with face and pose tracking, skin retouching, colour grading, manual brushes and batch processing. The interface is currently in Simplified Chinese. All image processing stays on your computer.
+**Linux x86-64 · darktable Flatpak · v0.3.0 · [GPL-3.0-or-later](LICENSE)**
 
-**v0.3.0 · Linux x86-64 · darktable Flatpak · GPL-3.0-or-later**
+光颜是 darktable 的本地人像精修插件。先在暗房调好曝光和白平衡，再打开光颜处理肤质、脸型、体态和色彩。保存时，光颜把全尺寸副本写到原片旁边。darktable 会自动导入副本，将它与原片分组，并沿用原片的星级。原片保持不变。
 
-光颜把人像精修接到 darktable 的暗房和灯箱里。打开照片后，点击「打开光颜工作台」，就能在同一张图上试妆、调脸型、校正体态、套滤镜和比较原图。点击「保存副本」会在原片旁边生成 JPG、TIFF 或 PNG，导回当前图库并与原片分组。
+Guangyan adds offline portrait retouching and batch editing to darktable on Linux. It saves a new 16-bit PNG by default. The editor uses Simplified Chinese. [English quick start](#english-quick-start)
 
-[所有控件](CONTROLS.md) · [验证记录](TESTING.md) · [第三方依赖和模型](THIRD_PARTY.md) · [许可证](LICENSE)
+[安装](#安装) · [第一张照片](#第一张照片) · [批量处理](#批量处理) · [导出与隐私](#导出与隐私) · [常见问题](#常见问题) · [全部控件](CONTROLS.md) · [测试记录](TESTING.md)
 
-## v0.3.0 使用指南
+## 安装
 
-- **颏下轮廓** 在「面部重塑」里调「减双下巴」，建议从 30 至 50 开始。它沿下颌线收紧下方皮肤，并减淡局部暗褶。也可以点「一键预设 → 下颌清晰」。请使用能检测到完整人脸的照片。
-- **背景保护** 在「面部重塑」里默认勾选，作用于自动人像和体态变形。小头时固定分割背景，用可见的背景边缘填补原本被轮廓挡住的窄带。手动画笔、全图滤镜和主动更换背景仍按各自设置工作。
-- **胶片与相机** 点击缩略图预览。公开版提供 4 个相机与扫描风格、6 个胶片风格，可选本机色表。此处一次选择一款，避免同一条曲线重复叠加，能与普通滤镜组合。名称描述创作方向，未经厂商认证。
-- **3D LUT** 在同一页导入或导出 `.cube`。输入与输出均为标准非线性 sRGB、D65，数值域 0 至 1。支持 2 至 256 阶三线性插值。文件不一定标注颜色空间，请先确认适用于 sRGB 正片。Log、负片反相和 1D shaper 需要预先转换。导出会合入当前模拟强度，排除其他滤镜、美颜、局部和空间处理。外部文件路径只随本次批处理传递。
-- **保存** 默认生成每通道 16 位的无损 PNG。点右上角「PNG 16 位 ▾」可改为 TIFF 16 位、PNG 8 位、TIFF 8 位或 JPG 8 位（质量 60 至 100，默认 95）。选择对本次工作台或同步批次生效。确认保存会导出副本，即使只改格式。一键自然精修默认保存 16 位 PNG。
-- **位置与隐私** 默认复制兼容的原片 EXIF、GPS、IPTC、XMP 和可写的厂商注释，可能包含设备序列号。分享前可在输出设置取消勾选「保留原片元数据」。原片没有位置时，尝试补入当前照片在 darktable 图库中的坐标。同步保存逐张读取，始终独立处理。
+光颜在 [Flathub 版 darktable](https://flathub.org/apps/org.darktable.Darktable) 内运行。主机需要 Git、Python 3 和 Flatpak。安装器会检查 **darktable 沙箱内的 Python 是否为 3.14**，以及运行环境是否为 x86-64。无需更换系统 Python。
 
-### 语言环境
+项目在 Ubuntu 24.04、darktable 5.6.2、Lua API 9.7 和 GNOME 51 运行时上做过测试。运行时还需提供 GTK 3、PyGObject、Cairo、LittleCMS 2 和 ExifTool。其他打包方式和平台尚未验证。
 
-插件自动按 darktable 的语言偏好选择可用的 UTF-8 区域设置。例如简体中文用 `zh_CN.UTF-8`，繁体中文可用 `zh_TW.UTF-8`，美式英语用 `en_US.UTF-8`。缺少对应语言包时会依次尝试其他偏好，最后使用 `C.UTF-8`。这只影响光颜子进程。GTK 系统按钮可跟随语言，光颜自有面板仍使用简体中文。文件名按原始字节传递，无需改名或修改系统编码。
+如果已配置 Flathub，但还没有安装 Flatpak 版 darktable，先运行下面的命令。已有 Flatpak 版的用户可以跳过这一步。
 
-通过 Git 安装的用户在原目录运行 `git pull --ff-only` 和 `python3 install.py --verify`。升级后请**完整退出并重新打开 darktable**，让 Lua 面板重新加载。旧面板传入的 8 位 ARW 显影结果会被拒绝，请重启后再试。
+```bash
+flatpak install flathub org.darktable.Darktable
+```
 
-## 安装和卸载
-
-测试环境为 Ubuntu 24.04 x86-64、Flathub 的 darktable 5.6.2、Lua API 9.7 和 GNOME 51 运行时中的 Python 3.14、GTK 3。需要主机有 Python 3、Flatpak 和 Git。其他软件包格式及平台尚未测试。
-
-将仓库放在 darktable 有权读取且长期保留的位置。首次安装会下载 16 个 Python 包和 3 个模型，按清单校验 SHA-256，解包后约占 335 MiB。无需 sudo，无需系统 pip，无需把照片交给在线服务。
+从一个打算长期保留、darktable 能读取的位置运行以下命令。安装后请保留 `darktable-guangyan` 目录，darktable 每次启动都会从这里加载插件。
 
 ```bash
 git clone https://github.com/TurboRadiator/darktable-guangyan.git
@@ -36,40 +29,143 @@ python3 install.py
 python3 install.py --verify
 ```
 
-完全退出并重新打开 darktable。暗房左栏在「图片信息」附近，灯箱右栏在「导出」附近，展开 **光颜 · AI 人像精修**。如果启动时打不开面板，检查插件目录是否挂载、Flatpak 能否访问、Lua 是否启用，再运行上面的验证命令。
+首次安装会下载 16 个 Python 包和 3 个模型，按 [sources.json](sources.json) 校验 SHA-256。依赖解包后约占 335 MiB，放在插件目录下的 `lib/` 和 `models/`。安装插件无需 `sudo` 或系统 `pip`。安装后，照片识别和修图都在本机完成，可离线使用。
 
-脚本只在当前用户的 darktable 配置 `luarc` 添加可识别的启动块。已有配置在改动前会备份。运行 `python3 install.py --uninstall` 并重启即可移除启动项。照片、依赖和个人配方会保留。依赖完整时可用 `python3 install.py --offline` 重新挂接移动后的目录。
+看到「启动配置正确」后，**完全退出并重新打开 darktable**。在暗房左栏「图片信息」附近，或灯箱右栏「导出」附近，展开「光颜 · AI 人像精修」。
 
-## 常用流程
+## 第一张照片
 
-- **一键自然精修** 直接磨皮、淡纹、匀肤、轻度重塑和提拉。没有识别到脸且画面未变时，跳过该图。
-- **打开光颜工作台** 默认从自然精修开始。想只套滤镜时，先点「全部重置」。在「面部重塑」里调自动重塑和瘦脸，或在「自动美体」「姿态优化」里分别处理肩、腰、手臂和腿。
-- **看细节** 用滚轮缩放，拖动平移。按空格查看原图，点「分屏」拖动分隔线。Ctrl+Z 撤销，Ctrl+Y 重做，Ctrl+S 确认。局部笔刷在裁剪前的画面上绘制，切换分类后恢复构图。
-- **合影和批量** 可以按画面从左到右选脸，也可以选最大脸。灯箱多选后，工作台以首张预览，保存时逐张重新识别。选脸序号按每张独立计算，不追踪人物身份。全图发色、身体肤色和光效会影响其他人。局部笔迹只留在首张。
-- **保存个人配方** 保留一个本机配方槽。只保存效果参数和追色统计，不保存照片、笔迹、文件路径、文字或选脸位置。
+1. 在暗房打开一张人脸清晰的照片，点「打开光颜工作台」。检测到人脸时，工作台会先套用「自然精修」。只想调色时，先点「全部重置」。
+2. 用滚轮放大到眼睛和脸颊，按住空格查看修图前的画面。也可以点「分屏」，拖动分隔线比较两侧。双击滑杆可还原该项，`Ctrl+Z` 撤销，`Ctrl+Y` 重做。
+3. 点右上角的格式按钮，选择输出位深和是否保留拍摄信息。默认输出 16 位 PNG，并保留可用的 GPS 位置。准备公开分享时，可取消勾选「保留原片元数据（含 GPS 位置）」。
+4. 点「保存副本」或按 `Ctrl+S`。例如，原片 `DSC01234.ARW` 旁会出现 `DSC01234-光颜.png`。再次保存会生成 `DSC01234-光颜-2.png`。即使只改格式，工作台也会导出副本。
 
-## 功能范围
+如果无需预览，面板上的「一键自然精修」会直接应用磨皮、淡纹、匀肤、轻度重塑和提拉等调整，按默认设置保存。处理后像素没有变化的照片会被跳过。需要改格式或关闭元数据复制时，请使用工作台。
 
-| 类别 | 提供的操作 |
-|---|---|
-| 肤质和妆容 | 磨皮、肌理、淡斑、去油、分区淡纹、眼周、肤色、补光、眼妆、唇颊、白牙、发色 |
-| 脸型 | 面部重塑、眉眼鼻唇、两侧轮廓、减双下巴、额头、太阳穴、苹果肌、丰盈、提拉和颅顶 |
-| 美体 | 瘦身、腰胯、肩颈、手臂、腿型、双肩平衡、头肩对齐、躯干回正 |
-| 调色 | 28 款原创滤镜、13 套配方、胶片模拟、相机模拟、3D LUT、分区明暗、八色 HSL、四通道三点曲线、胶片和人像光效 |
-| 创作 | 局部消除和变形、马赛克、涂鸦、参考图追色、换背景、裁剪、边框、文字、图片贴纸、2 至 9 张拼图 |
+## 常用工具
 
-检测、姿态和人物分割使用 [MediaPipe](https://github.com/google-ai-edge/mediapipe)，像素运算使用 [OpenCV](https://github.com/opencv/opencv)、NumPy 和 [Pillow](https://github.com/python-pillow/Pillow)。插件实现了本地形变、遮罩、肤质处理与原创配色。功能范围参考了[醒图的公开产品说明](https://apps.apple.com/cn/app/id1500526240?platform=mac)。本项目独立开发，无商业产品代码、专属 LUT、会员素材或官方合作关系。
+| 你想做什么 | 在工作台中怎么做 |
+| --- | --- |
+| 保留皮肤纹理 | 从「一键预设」中的「原生肌理」开始，在「肤质精修」里微调磨皮和肌理。用「局部画笔」的消除笔处理小瑕疵。 |
+| 调整下颌线 | 选择「下颌清晰」，或先在「面部重塑」里把「减双下巴」调到 30 至 50，再根据预览微调。放大检查下巴、衣领和头发边缘。 |
+| 调整肩颈和姿态 | 用「自动美体」调整肩颈、腰胯和四肢，用「姿态优化」调整双肩平衡和躯干。检查人物旁的门框、栏杆等直线。 |
+| 调整肤色与光线 | 试用 28 款滤镜，或用八色 HSL 分别调节色相、饱和度和明度。还可以用曲线、人像光效和参考图追色。 |
+| 拼图或排版 | 在「构图与创作」中裁剪、加边框、文字和贴纸。拼图可加入 1 至 8 张附图，只有主图应用当前人像和调色参数。 |
 
-## 输出与边界
+「面部重塑」中的「背景保护」默认开启，作用于自动人像和体态变形。手动画笔、全图滤镜和主动换背景仍会改变对应区域。局部画笔在裁剪前的画面上工作，按住中键可平移，切换到其他分组会恢复构图。
 
-1. darktable 将当前显影结果以全尺寸、每通道 16 位 RGB PNG 传入光颜。工作台用最长边 1550 像素的预览。保存时在完整显影图上采用 16 位 RGB 和浮点运算，显示和识别使用的 8 位图不回写主图。裁剪、证件照和拼图可以改变尺寸。拼图限制最长边 8192 像素、总像素 2400 万。
-2. 工作空间为非线性 sRGB。保留识别到的原生 sRGB ICC，其他带配置的 RGB 输入用 LittleCMS 以 16 位精度转换到 sRGB，无配置按 sRGB 处理。PNG 和 TIFF 可无损保存显影结果，TIFF 采用 Deflate 压缩。仅在选择 8 位输出时进行末端量化。副本命名如 `photo-光颜.tif`，重名会递增编号，需原目录可写。原片保持不变，图库副本继承星级。建议在 darktable 先调好曝光和白平衡并保留 RAW 原片，sRGB 成片不能恢复显影时已裁切的高光或超出色域的颜色。
-3. 小脸、侧脸、遮挡、眼镜、宽松衣物与相邻人物可能影响定位。丰盈、提拉和姿态调整使用二维局部变形。轮廓附近的直线可能跟着弯曲。消除笔适合小瑕疵，背景替换依赖分割精度。参考图追色根据统计分布计算。没有生成式补画、三维换姿、云模板、视频编辑或完整商业素材库。证件照选项只设置像素尺寸。
-4. ExifTool 读取原始文件，写入相机品牌、型号、镜头、曝光、时间、位置和作者等兼容信息。像素尺寸、方向、ICC 和颜色空间按新副本更新。排除旧缩略图、预览、RAW 专属布局和编辑指令，不合并外部 XMP 边车文件。厂商私有块的可移植性有限，含旧预览的块可能被移除。PNG 中的 IPTC 不一定被所有查看器识别。写入失败或关键标签丢失会中止相应副本的保存。
-5. 安装器从上游直接获取依赖。运行时无需联网，也不需要给 Flatpak 开通宿主机命令执行权限。若运行时 Python 主次版本变化，需重新核对安装清单。
+侧脸、眼镜反光、多人遮挡和宽松衣物都可能影响定位。脸型和姿态调整使用二维变形，消除笔适合小范围修补。光颜不提供生成式补画、三维换姿或视频编辑。换背景时请检查发丝边缘。证件照选项只设置像素尺寸。所有 13 套预设、工具名称和滑杆范围见[控件索引](CONTROLS.md)。
 
-### ARW 与元数据
+## 批量处理
 
-保留元数据时，除常规 EXIF 和厂商字段外，还会把 ExifTool 读到的 Sony ARW 拍摄与标定参数以 JSON 存入副本的 `XMP-guangyan:RawMetadata`。这些字段包括可用的原始位深、黑电平、白平衡和色彩矩阵。可用 `exiftool -config guangyan.config -b -XMP-guangyan:RawMetadata "photo-光颜.tif"` 读取。旧预览、像素偏移、二进制私有块和感光元件马赛克数据不在这份记录中。取消勾选「保留原片元数据」时不会写入这份记录。
+在灯箱多选照片，打开工作台，在首张照片上预览并调节。点「同步保存」后，光颜会逐张重新识别人脸和姿态，把同一组参数应用到每张照片。输出格式和元数据开关对整批生效，位置等拍摄信息逐张读取。
 
-光颜在交付 16 位文件前回读检查位深、RGB 像素和 ICC。启用元数据时也检查关键字段及 ARW 参数记录。校验不通过时取消保存，避免静默降为 8 位或交付信息不完整的文件。
+| 操作 | 会沿用什么 |
+| --- | --- |
+| 在合影中选脸 | 可选「全部人物」「最大人脸」或从左到右的序号。若两人互换位置，下一张的第 1 张脸就换了人。发色、身体肤色和全图光效仍可能影响其他人。 |
+| 同步到其余照片 | 会沿用所选的参数和本次导入的外部色表。手动画笔的笔迹只留在首张，避免把同一位置的修补画到下一张照片上。 |
+| 下次继续使用 | 在「一键预设」的「我的配方」中点「保存当前参数」，下次点「载入上次保存」。本机只保留一套个人配方，包含效果参数和追色统计，不含照片、笔迹、文字、文件路径或选脸位置。 |
+
+## 胶片与相机
+
+「胶片与相机」提供 4 种相机与扫描风格、6 种胶片风格。点缩略图预览，用「模拟强度」混合原图与效果。一次可使用一种内置风格或外部色表，也可以再叠加普通滤镜。内置风格由曲线和矩阵生成，仓库不包含私有研究色表或厂商认证配置。
+
+要在不同软件间复用配色，可以用「导入 .cube」和「导出 .cube」交换 3D LUT（三维颜色查找表）。请选择适用于非线性 sRGB 正片的色表，白点 D65，输入范围 0 至 1。光颜支持 2 至 256 阶三线性插值。用于 Log、负片反相或带一维预处理曲线的色表需要先转换。
+
+导出只包含当前模拟和强度。例如把「日光 200」设为 40% 后导出，再导入时强度会设为 100%，因为色表已经包含这 40% 的效果。其他滤镜、美颜、画笔和构图不会写入 `.cube`。
+
+## 导出与隐私
+
+| 输出 | 每通道位深 | 适用场景 |
+| --- | --- | --- |
+| PNG（默认） | 16 位 | 无损保存，适合保留渐变和继续调色。 |
+| TIFF | 16 位 | 使用 Deflate 无损压缩，适合交给支持 16 位 TIFF 的编辑器。 |
+| PNG、TIFF | 8 位 | 适配只接受 8 位图像的软件。压缩无损，但量化到 8 位会减少色阶。 |
+| JPG | 8 位 | 有损压缩，适合分享。使用 4:4:4 色度采样，质量范围 60 至 100，默认 95。 |
+
+### 从 RAW 显影到全尺寸副本
+
+darktable 先将当前显影结果以全尺寸、每通道 16 位的 RGB PNG 传给光颜。工作台预览的最长边不超过 1550 像素。保存时会在完整显影图上用 16 位 RGB 和浮点运算重新处理，显示和识别用的 8 位图不会替换主图。裁剪、旋转、边框、证件照和拼图可改变尺寸。拼图最长边不超过 8192 像素，总像素不超过 2400 万。
+
+工作空间是非线性 sRGB。光颜保留识别到的原生 sRGB ICC 配置，使用 LittleCMS 以 16 位精度将其他带配置的 RGB 图像转换到 sRGB，未标记的图像按 sRGB 处理。写出 16 位副本后，光颜会回读位深、RGB 像素和 ICC 配置，校验通过才保存到目标文件名。
+
+**请保留 RAW 原片。** 无损保存针对的是修图后的 RGB 像素。副本无法还原传感器马赛克数据、显影时已裁掉的高光或超出 sRGB 色域的颜色。
+
+### 拍摄信息与位置
+
+默认情况下，ExifTool 会复制兼容的 EXIF、GPS、IPTC、XMP 和可写的厂商注释，可能包括相机序列号。即使原片没有 GPS，光颜也会尝试使用这张照片在 darktable 图库中的坐标。取消勾选「保留原片元数据（含 GPS 位置）」可同时关闭原片信息复制和图库坐标补写，输出仍带有颜色配置。
+
+<details>
+<summary>Sony ARW 参数、元数据兼容性与读取命令</summary>
+
+保留元数据时，光颜还会把 ExifTool 读到的 Sony ARW 拍摄与标定参数以 JSON 写到副本的 `XMP-guangyan:RawMetadata` 字段。记录可包含原始位深、黑电平、白平衡和色彩矩阵，不包含感光元件马赛克、像素偏移、旧预览或二进制私有块。
+
+如果主机装有 ExifTool，在仓库目录下运行以下命令，把示例路径换成实际副本路径。
+
+```bash
+exiftool -config guangyan.config -b -XMP-guangyan:RawMetadata "/path/to/DSC01234-光颜.tif"
+```
+
+光颜按副本更新尺寸、方向和颜色信息，排除旧缩略图、预览、RAW 专属布局和编辑指令，不合并外部 XMP 边车文件。部分厂商私有块可能因包含旧预览而移除。部分查看器不识别 PNG 中的 IPTC。关键字段或 ARW 记录回读不一致时，光颜会中止该副本的保存。
+
+</details>
+
+## 更新与卸载
+
+安装器在当前用户的 `~/.var/app/org.darktable.Darktable/config/darktable/luarc` 中管理一段启动代码。修改已有文件前会在同一目录备份。如果使用自定义配置目录，安装、检查和卸载时都要用 `--config` 指定同一目录。
+
+在原仓库目录运行以下命令更新并检查安装，完成后重启 darktable。
+
+```bash
+git pull --ff-only
+python3 install.py --verify
+```
+
+| 需要做什么 | 在仓库目录运行 |
+| --- | --- |
+| 离线检查依赖和启动配置，不改动配置 | `python3 install.py --verify` |
+| 移动整个目录后，使用已有依赖更新启动路径 | `python3 install.py --offline` |
+| 补齐缺失或损坏的依赖 | `python3 install.py` |
+| 移除启动项，保留照片、依赖和个人配方 | `python3 install.py --uninstall` |
+
+## 常见问题
+
+| 现象 | 排查方法 |
+| --- | --- |
+| 安装器提示 Python 版本或架构不符 | 运行 `flatpak run --command=python3 org.darktable.Darktable --version` 查看沙箱内的版本。当前依赖锁定为 Python 3.14 和 x86-64。 |
+| 找不到光颜面板 | 确认打开的是 Flatpak 版 darktable，Lua 已启用，插件所在磁盘已挂载且沙箱能读取目录。运行 `python3 install.py --verify`，再完整重启 darktable。 |
+| 提示「收到旧版 8 位输入」 | 完全退出 darktable 并重新启动，加载新版 Lua 面板。只关闭工作台不会重载面板。 |
+| 脸部滑杆没有效果 | 查看工作台顶部检测到的人脸数量。如果为 0，可换一张人脸更大、遮挡更少的照片，或使用局部画笔。 |
+| 副本保存或导入失败 | 先检查原片目录是否允许 Flatpak 写入。若提示「副本已保存，自动导入失败」，请从原目录手动导入已有副本，避免重复导出。 |
+
+工作台自有控件使用简体中文，GTK 系统按钮可跟随语言偏好。插件会为子进程选择可用的 UTF-8 区域设置，最后回退到 `C.UTF-8`，无需修改系统编码或重命名照片。
+
+## 测试与项目资料
+
+[验证记录](TESTING.md) 提供了 14 个测试脚本的运行命令和公开样片来源。项目在两张 Sony α7R ARW 上分别导出 16 位 PNG 和 TIFF。关闭调整时，4 份副本的 RGB 像素都与各自收到的显影图逐值一致。这项测试覆盖这两张照片的显影和导出流程，其他相机的完整 RAW 流程仍待验证。
+
+[Lua 面板](guangyan.lua) 负责从 darktable 导出和导回照片。[工作台](studio.py) 提供预览和参数编辑。[人像检测](vision.py) 使用 MediaPipe，[渲染引擎](engine.py) 使用 OpenCV、NumPy 和 Pillow 处理图像，[导出模块](export_copy.py) 负责保存和回读校验。
+
+光颜按 [GPL-3.0-or-later](LICENSE) 发布。[第三方说明](THIRD_PARTY.md) 列出了依赖、模型、测试素材及各自的许可。功能设计参考了[醒图的公开产品说明](https://apps.apple.com/cn/app/id1500526240?platform=mac)。本项目独立开发，与该产品无官方合作关系，不包含其代码、专属色表或会员素材。
+
+## English quick start
+
+Guangyan runs inside the [darktable Flatpak](https://flathub.org/apps/org.darktable.Darktable) on x86-64 Linux. The installer requires Git, Python 3 and Flatpak on the host. The **Flatpak runtime** must provide Python 3.14, GTK 3 and ExifTool. The [tested setup](TESTING.md) used Ubuntu 24.04 and darktable 5.6.2.
+
+Keep the checkout in a location darktable can read. The first install downloads and verifies 16 Python packages and three models (about 335 MiB unpacked). Editing works offline.
+
+```bash
+git clone https://github.com/TurboRadiator/darktable-guangyan.git
+cd darktable-guangyan
+python3 install.py
+python3 install.py --verify
+```
+
+1. Restart darktable. Expand **光颜 · AI 人像精修** on the left in Darkroom or on the right in Lighttable. Click **打开光颜工作台** to open the editor.
+2. If a face is detected, the editor starts with a portrait preset. Click **全部重置** to clear it. Hold Space to see the original render or use **分屏** for a split view.
+3. Choose 16-bit PNG or TIFF for further editing, or 8-bit JPG for sharing. To exclude source metadata and catalog GPS coordinates, uncheck **保留原片元数据（含 GPS 位置）** in the format dialog.
+4. Click **保存副本** to save an sRGB copy beside the original. The folder must be writable. The copy is grouped with the original in darktable. Keep the RAW file for future development.
+
+For a batch, select several images in Lighttable and click **同步保存** after editing the first. Face positions are detected separately in each image. Brush strokes apply only to the first image.
+
+To remove the startup entry, run `python3 install.py --uninstall` in the checkout and restart darktable. This keeps your photos, downloaded dependencies and personal preset.
