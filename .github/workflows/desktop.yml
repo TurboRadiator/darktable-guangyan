@@ -24,17 +24,28 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: mamba-org/setup-micromamba@add3a49764cedee8ee24e82dfde87f5bc2914462 # v2
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        id: env
         with:
           environment-file: native/environment.yml
           environment-name: guangyan-04
           init-shell: none
-          generate-run-shell: true
-      - name: Load wheels with pinned hashes
-        shell: micromamba-shell {0}
+          generate-run-shell: false
+      - name: Validate native runtime and worker
+        shell: pwsh
+        env:
+          GY_ENV: ${{ steps.env.outputs.environment-path }}
         run: |
-          python -m pip install --only-binary=:all: --require-hashes -r native/requirements.txt
-          python -m pip check
-      - name: Platform integration
-        shell: micromamba-shell {0}
-        run: python -I -B -X utf8 native/ci.py
+          $prefix = $env:GY_ENV
+          if ($IsWindows) {
+            $python = Join-Path $prefix 'python.exe'
+            $env:Path = "$prefix;$prefix\Library\bin;$prefix\Scripts;$env:Path"
+          } else {
+            $python = Join-Path $prefix 'bin/python'
+            $env:Path = "${prefix}/bin:$env:Path"
+          }
+          & $python -I -m pip install --only-binary=:all: --require-hashes -r native/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -I -m pip check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -I -B -X utf8 native/ci.py
