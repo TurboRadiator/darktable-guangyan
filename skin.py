@@ -178,8 +178,9 @@ class _Region:
             cv.polylines(a, [pts], fill, 1, max(1, round(width * self.unit)), shift=4)
         return _blur(a, self.unit * feather)
 
-    def spot(self, c, rx, ry):
-        # Compact soft ellipse follows the tilt of the head.
+    def spot(self, c, rx, ry, axis=None):
+        # Project onto perpendicular axes so profiles and rolled heads keep
+        # their shape. The cheek may supply its own cheekbone direction.
         if isinstance(c, int):
             c = self.xy[c]
         a = self.empty()
@@ -192,8 +193,9 @@ class _Region:
             return a
         x = np.arange(x0, x1, dtype=np.float32)[None, :] - c[0]
         y = np.arange(y0, y1, dtype=np.float32)[:, None] - c[1]
-        u = (self.u[0] * x + self.u[1] * y) / rx
-        v = (self.v[0] * x + self.v[1] * y) / ry
+        axis = self.u if axis is None else axis
+        u = (axis[0] * x + axis[1] * y) / rx
+        v = (axis[0] * y - axis[1] * x) / ry
         a[y0:y1, x0:x1] = np.exp(-0.5 * (u * u + v * v))
         return a
 
@@ -230,6 +232,106 @@ def _masks(r, y, cr, cb, parts):
     fine = abs(y - _blur(y, max(0.7, r.unit * 0.006)))
     allowed *= 1.0 - 0.9 * _rise(fine, 19, 53)
     return oval, allowed, m_cr, m_cb
+
+
+def _light_envelope(r, parts):
+    """Continuous support for light, independent of the skin-texture mask."""
+    # The upper contour of the mesh commonly sits below the hairline. Extend
+    # towards the forehead, then taper through the boundary. Do not square the
+    # oval or cut holes for the eyelids, nostrils, lips, and darker skin.
+    ring = r.xy[OVAL].copy()
+    top = _rise((r.xy[9] - ring) @ r.v / r.unit, 0.02, 0.23)
+    ring -= (0.065 * r.unit * top[:, None]) * r.v
+    envelope = r.path(ring, 0.043, 0.015, True)
+    if parts is None:
+        return envelope
+    core = _rise(r.poly(OVAL, 0.038), 0.66, 0.98)
+    observed = parts == 3
+    if np.count_nonzero(observed & (core > 0.70)) > 0.12 * np.count_nonzero(core > 0.70):
+        # Fall back to the mesh inside the face if the segmenter mistakes
+        # a shadow for background. Keep the true exterior fully protected.
+        visible = _rise(_blur(observed.astype(np.float32), r.unit * 0.023), 0.42, 0.95)
+        visible *= observed
+        envelope *= np.maximum(visible, core)
+    hair = _blur((parts == 1).astype(np.float32), r.unit * 0.013)
+    return envelope * (1.0 - _rise(hair, 0.18, 0.82))
+
+
+def _cheeks(r):
+    """Two connected soft lobes along each projected zygomatic arch."""
+    field = r.empty()
+    for ala, side, apple, front, ridge, high in [
+        (98, 234, 205, 101, 50, 117),
+        (327, 454, 425, 330, 280, 346),
+    ]:
+        xy = r.xy
+        # Suppress the far cheek when a profile leaves no visible space.
+        span = float(np.abs((xy[side] - xy[ala]) @ r.u)) / r.unit
+        if span < 0.07:
+            continue
+        near = 0.56 * xy[apple] + 0.44 * xy[front]
+        outer = 0.62 * xy[ridge] + 0.38 * xy[high]
+        axis = outer - near
+        if _length(axis) < 0.015 * r.unit:
+            continue
+        axis /= _length(axis)
+        reach = min(0.119, 0.29 * span)
+        height = min(0.082, 0.050 + 0.08 * span)
+        base = r.spot(0.78 * near + 0.22 * outer, reach, height, axis)
+        sweep = r.spot(outer, 0.86 * reach, 0.65 * height, axis)
+        field += _rise(span, 0.07, 0.22) * (0.79 * base + 0.31 * sweep)
+    return _clamp(field)
+
+
+def _lighting(s, r, mask, parts, rgb, delta, gain):
+    """Relight at native precision while preserving black and white endpoints."""
+    light = _light_envelope(r, parts)
+    if s["face_light"]:
+        # A soft per-channel tone curve keeps the deepest shadow and specular
+        # detail intact. Only the weighting mask is spatially smoothed.
+        for channel in range(3):
+            c = rgb[..., channel].astype(np.float32) / (255 * gain)
+            delta[..., channel] += 152.0 * s["face_light"] * light * c * (1.0 - c)
+    # Feature modelling edits are narrower and should avoid nostrils, lips
+    # and eyes. Blur the skin weight to prevent a hard cut at those features.
+    if not any(s[k] for k in ("sculpt", "nose_shade", "highlight", "cheek_light")):
+        return
+    local = r.empty()
+    if s["sculpt"]:
+        center = r.spot(4, 0.25, 0.49)
+        contour = r.spot(132, 0.14, 0.26) + r.spot(361, 0.14, 0.26)
+        local += (center * 12.0 - contour * 20.0) * s["sculpt"]
+    if s["nose_shade"]:
+        local += (
+            r.spot(6, 0.037, 0.13) * 9
+            - 14 * (r.spot(122, 0.035, 0.109) + r.spot(351, 0.035, 0.109))
+        ) * s["nose_shade"]
+    if s["highlight"]:
+        local += (
+            r.spot(9, 0.125, 0.089) * 14
+            + r.spot(197, 0.036, 0.114) * 21
+            + r.spot(4, 0.044, 0.032) * 12
+            + r.spot(18, 0.095, 0.049) * 10
+        ) * s["highlight"]
+    if s["cheek_light"]:
+        local += _cheeks(r) * 18 * s["cheek_light"]
+    weight = _blur(mask, r.unit * 0.021)
+    delta += (local * light * (0.28 + 0.72 * weight))[..., None]
+
+
+def _pigment(y, cr, amount, tone, lip=False):
+    """Subtle chroma shifts with weaker pigment in shadows and on shiny skin."""
+    coverage = _rise(y, 4, 91) * (1.0 - 0.85 * _rise(y, 175, 250))
+    # Strongly coloured skin and lips need less incremental red. Use one
+    # scalar for all channels so attenuating pigment cannot reverse its hue.
+    coverage *= 1.0 - 0.63 * _rise(cr, 155 if lip else 147, 195 if lip else 182)
+    if lip:
+        red, blue, lum = 28 - 2 * tone, -8 - 16 * tone, -6 + 2 * tone
+    else:
+        red, blue, lum = 14 - 2 * tone, -3 - 9 * tone, -0.7 + 0.9 * tone
+    # Cr/Cb to RGB. The low luma term leaves local texture intact.
+    tint = np.float32([lum + 1.403 * red, lum - 0.714 * red - 0.344 * blue, lum + 1.773 * blue])
+    return (coverage * amount)[..., None] * tint
 
 
 def _skin(s, r, mask, m_cr, m_cb, y, cr, cb, delta):
@@ -330,39 +432,14 @@ def _skin(s, r, mask, m_cr, m_cb, y, cr, cb, delta):
         colour(s["skin_temp"], (15.0, 1.0, -19.0))
     if s["rosy"]:
         colour(s["rosy"], (17.0, -6.0, -0.5))
-    if s["face_light"]:
-        add(s["face_light"] * 42 * 4 * ((y + 15) / 285) * (1.0 - (y + 15) / 285))
-    if s["sculpt"]:
-        center = r.spot(4, 0.25, 0.49)
-        contour = r.spot(132, 0.14, 0.26) + r.spot(361, 0.14, 0.26)
-        add((center * 14.0 - contour * 25.0) * s["sculpt"])
-    if s["nose_shade"]:
-        add(
-            (
-                r.spot(6, 0.031, 0.13) * 13
-                - 21 * (r.spot(122, 0.035, 0.109) + r.spot(351, 0.035, 0.109))
-            )
-            * s["nose_shade"]
-        )
-    if s["highlight"]:
-        add(
-            (
-                r.spot(9, 0.125, 0.089) * 17
-                + r.spot(197, 0.029, 0.114) * 29
-                + r.spot(4, 0.037, 0.031) * 18
-                + r.spot(18, 0.095, 0.049) * 13
-            )
-            * s["highlight"]
-        )
-    if s["cheek_light"]:
-        add((r.spot(50, 0.099, 0.063) + r.spot(280, 0.099, 0.063)) * 24 * s["cheek_light"])
     if s["blush"] or s["blush_tone"]:
-        a = s["blush_tone"]
-        intensity = s["blush"] + (1.0 - s["blush"]) * 0.23 * abs(a)
-        colour(
-            intensity * (r.spot(116, 0.134, 0.072) + r.spot(345, 0.134, 0.072)),
-            (43 + 5 * a, -18 + 14 * a, -8 - 21 * a),
-        )
+        hue = s["blush_tone"]
+        strength = s["blush"] + (1 - s["blush"]) * 0.16 * abs(hue)
+        cheeks = _cheeks(r)
+        # Keep pigment off the bridge and sides of the nose even at a yaw.
+        nose = r.path(xy[[168, 6, 197, 4, 2]], 0.036, 0.19)
+        alpha = strength * cheeks * mask * (1.0 - _rise(nose, 0.06, 0.40))
+        delta[:] += _pigment(y, cr, alpha, hue)
 
 
 def _eyes(s, r, mask, y, cr, cb, delta):
@@ -395,25 +472,27 @@ def _eyes(s, r, mask, y, cr, cb, delta):
         if s["brows"]:
             brows = r.poly(brow, 0.011)
             ink = 1.0 - _rise(y - _blur(y, max(1.0, 0.043 * unit)), -36.0, 11.0)
-            delta -= (s["brows"] * 36 * brows * (0.27 + 0.73 * ink))[..., None]
+            delta -= (s["brows"] * 26 * brows * (0.27 + 0.73 * ink))[..., None]
         if s["shadow"]:
-            guide = xy[brow[-1:-6:-1]][::-1]
+            guide = xy[brow[-1:-6:-1]]  # both lines run outer-to-inner
             # Upper lid is the space between the eye and lower edge of brow.
             control = 0.48 * guide + 0.52 * upper[::2]
-            area = r.path(np.concatenate([upper, control[::-1]]), 0.016, 0, True) * (1.0 - eye)
-            delta += (area * s["shadow"])[..., None] * np.array([-18, -36, -29], np.float32)
+            area = r.path(np.concatenate([upper, control[::-1]]), 0.016, 0, True)
+            area *= 1.0 - _rise(eye, 0.01, 0.38)
+            powder = area * s["shadow"] * _rise(y, 15, 98)
+            delta += powder[..., None] * np.float32([-10, -23, -19])
         if s["liner"]:
             # Extend a short taper towards the temple, with an antialiased edge.
             wing = upper[0] + 0.10 * (upper[0] - upper[-1]) - 0.052 * eye_width * r.v
             start = r.path(np.vstack((wing, upper[:5])), 0.0036, 0.012)
             end = r.path(upper[3:-1], 0.0035, 0.007)
             ink = np.maximum(start, 0.72 * end) * s["liner"]
-            delta -= (ink * np.minimum(y * 0.78, 70.0))[..., None]
+            delta -= (ink * np.minimum(y * 0.56, 55.0))[..., None]
         if s["tear_bag"]:
             rail = lower[1:-1] + r.v * (0.105 * eye_width)
             hl = r.path(rail, 0.0076, 0.022)
             sh = r.path(rail + r.v * (0.075 * eye_width), 0.006, 0.011)
-            delta += ((30 * hl - 18 * sh) * s["tear_bag"] * mask)[..., None]
+            delta += ((19 * hl - 11 * sh) * s["tear_bag"] * mask)[..., None]
         if s["eyelid"]:
             crease = upper.copy()
             crease -= (
@@ -424,7 +503,7 @@ def _eyes(s, r, mask, y, cr, cb, delta):
             )
             shade = r.path(crease, 0.005, 0.009)
             hl = r.path(crease + 0.037 * eye_width * r.v, 0.004, 0.006)
-            delta += ((16 * hl - 41 * shade) * (1.0 - eye) * s["eyelid"])[..., None]
+            delta += ((11 * hl - 29 * shade) * (1.0 - eye) * s["eyelid"])[..., None]
 
 
 def _lips(s, r, y, cr, cb, delta):
@@ -438,17 +517,15 @@ def _lips(s, r, y, cr, cb, delta):
         delta[..., 0] -= strength * (cr - 128) * 0.70
         delta[..., 2] -= strength * (cb - 128) * 1.31
     if s["lip"] or s["lip_tone"] or s["gloss"]:
-        lips = r.poly(LIPS, 0.008) * (1.0 - inside)
+        lips = r.poly(LIPS, 0.007) * (1.0 - _rise(inside, 0.02, 0.42))
         if s["lip"] or s["lip_tone"]:
             hue = s["lip_tone"]
-            intensity = s["lip"] + (1.0 - s["lip"]) * 0.23 * abs(hue)
-            # Chroma and luminance offsets retain the individual lip texture.
-            tint = np.array([43.0 + 15 * hue, -35 + 17 * hue, -16.0 - 34 * hue], np.float32)
-            delta += (lips * intensity * _rise(y, 6.0, 57.0))[..., None] * tint
+            intensity = s["lip"] + (1.0 - s["lip"]) * 0.16 * abs(hue)
+            delta += _pigment(y, cr, lips * intensity, hue, lip=True)
         if s["gloss"]:
             spec = _rise(y - _blur(y, max(1.0, unit * 0.015)), 0.0, 19.0)
             highlight = r.spot((xy[14] + xy[17]) * 0.5, 0.087, 0.013)
-            delta += (lips * s["gloss"] * (spec * 40 + highlight * 16))[..., None]
+            delta += (lips * s["gloss"] * (spec * 23 + highlight * 10))[..., None]
 
 
 def _face(result, face, s, parts):
@@ -462,7 +539,7 @@ def _face(result, face, s, parts):
     span = float(np.ptp(box, axis=0).max())
     if span < 12:
         return
-    margin = 0.08 * span + 3.0
+    margin = (0.18 if any(s[k] for k, *_ in GROUPS["面部光影"]) else 0.08) * span + 3.0
     x0, y0 = np.maximum(0, np.floor(box.min(axis=0) - margin).astype(int))
     x1, y1 = np.minimum(result.shape[1::-1], np.ceil(box.max(axis=0) + margin).astype(int))
     if x1 <= x0 + 5 or y1 <= y0 + 5:
@@ -497,9 +574,11 @@ def _face(result, face, s, parts):
         _eyes(s, r, mask, y, cr, cb, delta)
     if any(s[k] for k in ("lip", "lip_tone", "gloss", "teeth")):
         _lips(s, r, y, cr, cb, delta)
+    delta *= oval[..., None]
+    if any(s[k] for k, *_ in GROUPS["面部光影"]):
+        _lighting(s, r, mask, seg, roi, delta, gain)
     # Prevent an extreme stack of individually sensible settings clipping.
     delta *= (1.0 / np.maximum(1.0, np.max(abs(delta), axis=2) / 72))[..., None]
-    delta *= oval[..., None]
     delta *= gain
     maximum = 255.0 * gain
     if scale < 1.0:

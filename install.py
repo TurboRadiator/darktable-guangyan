@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or detach 光颜 for the current user's Flatpak darktable.
+"""Install or detach 光颜 for the current user's darktable.
 
 This is an in-place installation, so keep this directory mounted. The
 installer edits only its own block in luarc and never opens a photo database.
@@ -22,10 +22,13 @@ import urllib.request
 import zipfile
 
 
-if __name__ == "__main__" and sys.getfilesystemencoding() != "utf-8":
+if __name__ == "__main__" and os.name != "nt" and sys.getfilesystemencoding() != "utf-8":
     os.execv(
         sys.executable, [sys.executable, "-I", "-B", "-X", "utf8", *map(os.fsencode, sys.argv)]
     )
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gy_log
 
 APP = "org.darktable.Darktable"
 ROOT = Path(__file__).resolve().parent
@@ -182,10 +185,12 @@ def unpack(name, archive, tmp):
             os.replace(path, dest)
 
 
-def ensure_deps(offline):
+def ensure_deps(offline, native=False):
     sources = json.loads((ROOT / "sources.json").read_text(encoding="utf8"))
     pending = []
     for key, digest in sources.items():
+        if native and key.endswith(".whl"):
+            continue
         name = key.rsplit("/", 1)[-1]
         if not re.fullmatch("[a-f0-9]{64}", digest):
             raise RuntimeError("无效 SHA-256")
@@ -226,7 +231,7 @@ def ensure_deps(offline):
                 unpack(name, path, Path(tmp))
                 if not wheel_ok(name):
                     raise RuntimeError(f"依赖解包不完整 {name}")
-    print(f"已检查 {len(sources)} 项依赖。")
+    print(f"已检查 {sum(not native or not k.endswith('.whl') for k in sources)} 项依赖。")
 
 
 def lua_string(path):
@@ -238,9 +243,25 @@ def lua_string(path):
     )
 
 
-def startup_block():
+def default_config(system):
+    if system == "win32":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "darktable"
+    if system == "darwin":
+        return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "darktable"
+    return DEFAULT_CONFIG
+
+
+def startup_block(python=None):
     plugin = lua_string(ROOT / "guangyan.lua")
     directory = lua_string(ROOT)
+    if python:
+        if sys.platform == "win32" and any(
+            char in str(p) for p in (ROOT, python) for char in '%!"\n\r'
+        ):
+            raise RuntimeError(
+                "请将安装目录和 Python 环境移至不含 %、! 或引号的路径。照片名不受此限制。"
+            )
+        directory += ", " + lua_string(python)
     return (
         START
         + f"""
@@ -262,7 +283,7 @@ end
     )
 
 
-def updated(original, remove):
+def updated(original, remove, python=None):
     # Prepending keeps a user's trailing Lua "return" legal. Unrelated bytes,
     # including whitespace, UTF-8 markers and final newline, are preserved.
     prefix = BOM if original.startswith(BOM) else b""
@@ -274,16 +295,16 @@ def updated(original, remove):
         if body.count(START) != 1 or body.count(END) != 1 or not pattern.search(body):
             raise RuntimeError("luarc 中插件标记不完整或重复，已保留原文件。")
         body = pattern.sub(b"", body, count=1)
-    return prefix + (b"" if remove else startup_block()) + body
+    return prefix + (b"" if remove else startup_block(python)) + body
 
 
-def configure(config, remove, verify):
+def configure(config, remove, verify, python=None):
     path = config / "luarc"
     if path.is_symlink():
         raise RuntimeError("luarc 是符号链接，请先确认目标配置。")
     existed = path.exists()
     before = path.read_bytes() if existed else b""
-    after = updated(before, remove)
+    after = updated(before, remove, python)
     if verify:
         if before != after:
             raise RuntimeError("依赖有效，但当前 luarc 未指向这个安装目录。")
@@ -320,8 +341,11 @@ def main():
     parser.add_argument(
         "--config",
         type=Path,
-        default=DEFAULT_CONFIG,
-        help="darktable 配置目录，默认使用 Flatpak 用户配置",
+        default=None,
+        help="darktable 配置目录，默认使用系统相应的 darktable 用户配置",
+    )
+    parser.add_argument(
+        "--native", action="store_true", help="在专用 Python 环境中安装 Windows 或 macOS 版"
     )
     parser.add_argument("--offline", action="store_true", help="禁止下载并检查本地依赖")
     mode = parser.add_mutually_exclusive_group()
@@ -329,14 +353,38 @@ def main():
         "--uninstall", action="store_true", help="仅移除启动块，保留文件、照片及用户设置"
     )
     mode.add_argument("--verify", action="store_true", help="只读检查本地依赖和启动配置，不联网")
+    mode.add_argument(
+        "--diagnose", action="store_true", help="离线检查环境、启动项并输出可复制的诊断记录"
+    )
     args = parser.parse_args()
+    args.native = args.native or sys.platform in ("win32", "darwin")
+    if args.native and sys.platform not in ("win32", "darwin"):
+        parser.error("--native 仅适用于 Windows 和 macOS。")
+    config = (args.config or default_config(sys.platform)).expanduser().absolute()
+    gy_log.setup(config)
+    if args.diagnose:
+        print(gy_log.report(), flush=True)
+        args.verify = True
+    python = Path(sys.executable).absolute() if args.native else None
     if not args.uninstall:
         if not (ROOT / "guangyan.lua").is_file():
             raise RuntimeError("插件不完整，缺少 guangyan.lua。")
-        check_runtime()
-        ensure_deps(args.offline or args.verify)
-        check_imports()
-    configure(args.config.expanduser(), args.uninstall, args.verify)
+        if args.native:
+            from native.runtime import prepare_environment
+
+            prepare_environment()
+            from native.check import check_runtime as native_check, check_models
+
+            native_check()
+            ensure_deps(args.offline or args.verify, native=True)
+            check_models()
+        else:
+            check_runtime()
+            ensure_deps(args.offline or args.verify)
+            check_imports()
+    configure(config, args.uninstall, args.verify, python)
+    if not args.verify and not args.uninstall:
+        gy_log.event("install", **gy_log.environment())
     if not args.verify:
         print(
             ("已卸载光颜启动项。" if args.uninstall else "已安装光颜。")
@@ -353,5 +401,11 @@ if __name__ == "__main__":
         OSError,
         subprocess.SubprocessError,
         zipfile.BadZipFile,
+        ImportError,
     ) as exc:
+        if (
+            not any(flag in sys.argv for flag in ("--verify", "--diagnose", "--uninstall"))
+            and gy_log.ENABLED
+        ):
+            gy_log.event("install", "failed", exc=exc)
         sys.exit(f"光颜安装程序终止，{exc}")

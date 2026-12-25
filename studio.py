@@ -3,7 +3,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
-import json, time, traceback
+import json, time, sys
+import gy_log
 from canvas import Gtk, Gdk, GLib, Canvas, pixbuf
 import engine as E
 import profiles
@@ -115,6 +116,9 @@ class Studio:
         self.power = 75
         self.color = [255, 228, 165]
         self.page = "一键预设"
+        self.collection = None
+        self.last_profile = None
+        self.profile_thumbs = {}
         self.window = Gtk.Window(title="光颜   /   darktable 人像工作台")
         monitor = (
             Gdk.Display.get_default().get_primary_monitor()
@@ -144,6 +148,9 @@ class Studio:
         )
         self.undo_b = button("撤销", self.undo)
         self.redo_b = button("重做", self.redo)
+        self.support_button = button("诊断日志", self.diagnostics)
+        self.support_button.set_tooltip_text("查看、复制或保存本机诊断记录")
+        bar.add(self.support_button)
         bar.add(self.undo_b)
         bar.add(self.redo_b)
         bar.add(button("全部重置", lambda: self.replace({})))
@@ -216,6 +223,62 @@ class Studio:
         self.window.show_all()
         self.schedule()
 
+    def diagnostics(self):
+        report = gy_log.report()
+        dialog = Gtk.Dialog(title="光颜 · 诊断日志", transient_for=self.window, modal=True)
+        dialog.set_default_size(710, 430)
+        panel = dialog.get_content_area()
+        panel.set_border_width(14)
+        panel.set_spacing(9)
+        panel.add(label("本机诊断记录  ·  UTC", "head"))
+        panel.add(label("仅记录版本、处理阶段、耗时和错误类型。不会上传照片或日志。", "note"))
+        location = label(str(gy_log.logfile()), "note")
+        location.set_ellipsize(2)
+        location.set_selectable(True)
+        location.set_tooltip_text(str(gy_log.logfile()))
+        panel.add(location)
+        view = Gtk.TextView(
+            editable=False, cursor_visible=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR
+        )
+        buf = view.get_buffer()
+        buf.set_text(report)
+        panel.pack_start(scroll(view), True, True, 0)
+        state = label("复制和导出只包含诊断字段，省略本地路径及原始错误文本。", "note")
+        state.set_ellipsize(3)
+        panel.add(state)
+        dialog.add_button("复制", 1)
+        dialog.add_button("保存文本", 2)
+        dialog.add_button("关闭", Gtk.ResponseType.CLOSE)
+        dialog.show_all()
+        view.scroll_to_iter(buf.get_end_iter(), 0, True, 0, 1.0)
+        while True:
+            response = dialog.run()
+            if response == 1:
+                clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+                clipboard.set_text(report, -1)
+                clipboard.store()
+                state.set_text("诊断记录已复制")
+            elif response == 2:
+                dlg = Gtk.FileChooserDialog(
+                    title="选择诊断记录保存目录",
+                    transient_for=dialog,
+                    action=Gtk.FileChooserAction.SELECT_FOLDER,
+                )
+                dlg.add_buttons("取消", Gtk.ResponseType.CANCEL, "保存到此处", Gtk.ResponseType.OK)
+                folder = dlg.get_filename() if dlg.run() == Gtk.ResponseType.OK else None
+                dlg.destroy()
+                if folder:
+                    dest = Path(folder) / time.strftime("guangyan-%Y%m%d-%H%M%S.txt")
+                    try:
+                        with dest.open("x", encoding="utf-8") as file:
+                            file.write(report)
+                        state.set_text("已保存 " + dest.name)
+                    except OSError as exc:
+                        state.set_text("无法保存  ·  " + str(exc))
+            else:
+                break
+        dialog.destroy()
+
     def options(self):
         dlg = Gtk.Dialog(title="保存副本", transient_for=self.window, modal=True)
         dlg.add_buttons("取消", Gtk.ResponseType.CANCEL, "确定", Gtk.ResponseType.OK)
@@ -280,7 +343,11 @@ class Studio:
         if e.keyval == Gdk.KEY_space:
             self.before(True)
             return True
-        if e.state & Gdk.ModifierType.CONTROL_MASK:
+        if (
+            e.state & Gdk.ModifierType.CONTROL_MASK
+            or sys.platform == "darwin"
+            and e.state & (Gdk.ModifierType.META_MASK | Gdk.ModifierType.MOD2_MASK)
+        ):
             if e.keyval in (Gdk.KEY_z, Gdk.KEY_Z):
                 (self.redo if e.state & Gdk.ModifierType.SHIFT_MASK else self.undo)()
                 return True
@@ -477,6 +544,7 @@ class Studio:
                 profiles.table({"cube_path": filename})
                 self.choose_profile(path=filename)
         except Exception as e:
+            gy_log.event("lut_export" if save else "lut_load", "failed", exc=e)
             self.status.set_text(str(e))
             self.status.set_tooltip_text(str(e))
 
@@ -490,43 +558,66 @@ class Studio:
         save.set_sensitive(bool(active or external))
         row.pack_start(save, True, True, 0)
         self.panel.add(row)
-        self.note("sRGB · D65。导出仅包含当前模拟与强度，不含其他滤镜、美颜或画笔。")
-        if external:
-            self.note("已加载  " + Path(external).name)
+        groups = profiles.collections()
+        titles = list(groups)
+        if self.collection not in groups or active and self.last_profile != active:
+            self.collection = next(
+                (title for title, items in groups.items() if active in items), titles[0]
+            )
+        self.last_profile = active
+
+        def page(index):
+            if index >= 0 and self.collection != titles[index]:
+                self.collection = titles[index]
+                self.build()
+                self.scroller.get_vadjustment().set_value(0)
+
+        self.group_menu = combo(
+            [f"{t}   ·   {len(groups[t])}" for t in titles], titles.index(self.collection), page
+        )
+        self.panel.add(self.group_menu)
         self.slider(*GROUPS[self.page][0])
+        current = next((items[active] for items in groups.values() if active in items), None)
+        line = box()
+        selected = label(Path(external).name if external else current or "原色", "accent")
+        selected.set_ellipsize(3)
+        selected.set_max_width_chars(17)
+        line.pack_start(selected, True, True, 0)
         clear = button("关闭模拟", self.choose_profile)
-        self.panel.add(clear)
-        if not hasattr(self, "profile_thumbs"):
-            mini = scaled(self.rgb, 96)
-            self.profile_thumbs = {}
-            for entries in profiles.collections().values():
-                for key in entries:
-                    try:
-                        self.profile_thumbs[key] = pixbuf(profiles.apply(mini, {"profile": key}))
-                    except (ValueError, OSError):
-                        continue
-        for title, entries in profiles.collections().items():
-            self.panel.add(label(title, "section"))
-            grid = Gtk.Grid(column_spacing=6, row_spacing=7, column_homogeneous=True)
-            for idx, (key, name) in enumerate(entries.items()):
-                b = Gtk.Button()
-                col = box(True, 4)
-                if key in self.profile_thumbs:
-                    col.add(Gtk.Image.new_from_pixbuf(self.profile_thumbs[key]))
-                short = {"imacon": "Imacon +15", "hasselblad": "H3D-39"}.get(key, name)
-                t = label(short, "note")
-                t.set_xalign(0.5)
-                t.set_max_width_chars(13)
-                t.set_ellipsize(3)
-                col.add(t)
-                b.add(col)
-                b.connect("clicked", lambda w, k=key: self.choose_profile(k))
-                b.set_tooltip_text(name + ("  ·  本机色表" if key in profiles.LOCAL_NAMES else ""))
-                if active == key:
-                    style(b, "select")
-                grid.attach(b, idx % 2, idx // 2, 1, 1)
-            self.panel.add(grid)
-        self.note("胶片与相机共用一个模拟槽。外部色表仅在本次编辑和同步保存中生效。")
+        clear.set_sensitive(bool(active or external))
+        line.add(clear)
+        self.panel.add(line)
+        if current:
+            self.note(profiles.description(active))
+        elif external:
+            self.note("外部色表仅在本次编辑和同步保存中生效。")
+        mini = scaled(self.rgb, 106)
+        grid = Gtk.Grid(column_spacing=6, row_spacing=7, column_homogeneous=True)
+        for idx, (key, name) in enumerate(groups[self.collection].items()):
+            b = Gtk.Button()
+            col = box(True, 4)
+            if key not in self.profile_thumbs:
+                try:
+                    self.profile_thumbs[key] = pixbuf(profiles.apply(mini, {"profile": key}))
+                except (ValueError, OSError) as exc:
+                    gy_log.event("lut_thumbnail", "failed", exc=exc)
+                    b.set_sensitive(False)
+            if key in self.profile_thumbs:
+                col.add(Gtk.Image.new_from_pixbuf(self.profile_thumbs[key]))
+            short = {"imacon": "Imacon +15", "hasselblad": "H3D-39"}.get(key, name)
+            title = label(short, "note")
+            title.set_xalign(0.5)
+            title.set_max_width_chars(14)
+            title.set_ellipsize(3)
+            col.add(title)
+            b.add(col)
+            b.connect("clicked", lambda w, k=key: self.choose_profile(k))
+            b.set_tooltip_text(name + "\n" + profiles.description(key))
+            if active == key:
+                style(b, "select")
+            grid.attach(b, idx % 2, idx // 2, 1, 1)
+        self.panel.add(grid)
+        self.note("sRGB · D65。导出仅包含当前模拟与强度。品牌系列为原创风格模拟。")
 
     def slider(self, k, title, lo, hi, default, callback=None):
         value = self.params.get(k, default)
@@ -585,6 +676,24 @@ class Studio:
             self.profile_panel()
             self.panel.show_all()
             return
+        if name == "面部光影":
+            self.note("补光覆盖整张脸。建议先调 10 至 25，再微调颧骨和鼻影。")
+        if name == "唇颊与牙齿":
+            self.note("以下组合只调整唇颊，保留其他修图设置。")
+            row = box()
+            for title, blush, tone, lip, lip_tone in [
+                ("淡杏", 22, 35, 18, 24),
+                ("豆沙", 16, -15, 28, -20),
+                ("冷莓", 14, -45, 31, -48),
+            ]:
+                values = dict(blush=blush, blush_tone=tone, lip=lip, lip_tone=lip_tone)
+                row.pack_start(
+                    button(title, lambda v=values: self.replace({**self.params, **v})),
+                    True,
+                    True,
+                    0,
+                )
+            self.panel.add(row)
         if name == "面部重塑":
             protect = Gtk.CheckButton(label="背景保护")
             protect.set_active(p.get("protect_bg", True))
@@ -740,7 +849,7 @@ class Studio:
             try:
                 result = f.result()
             except Exception as e:
-                traceback.print_exc()
+                gy_log.event("preview", "failed", exc=e)
                 self.status.set_text("预览失败 · " + str(e))
                 self.status.set_tooltip_text(str(e))
             else:

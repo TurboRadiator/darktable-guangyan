@@ -5,6 +5,8 @@ retained from the reference, so a saved grade does not embed the photograph.
 """
 
 import math
+import os
+import sys
 from pathlib import Path
 import cv2 as cv
 import numpy as np
@@ -311,7 +313,28 @@ def _font(size):
     ):
         if Path(path).exists():
             return ImageFont.truetype(path, size, index=2)
-    return ImageFont.truetype("DejaVuSans.ttf", size)
+    if sys.platform == "win32":
+        fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+        choices = [fonts / name for name in ("msyh.ttc", "simhei.ttf", "simsun.ttc", "segoeui.ttf")]
+    elif sys.platform == "darwin":
+        choices = [
+            Path("/System/Library/Fonts") / name
+            for name in (
+                "PingFang.ttc",
+                "STHeiti Light.ttc",
+                "Supplemental/Arial Unicode.ttf",
+                "Helvetica.ttc",
+            )
+        ]
+    else:
+        choices = []
+    for path in choices:
+        if path.is_file():
+            return ImageFont.truetype(str(path), size)
+    try:
+        return ImageFont.truetype("DejaVuSans.ttf", size)
+    except OSError:
+        return ImageFont.load_default(size=size)
 
 
 def _text(caption, size, p):

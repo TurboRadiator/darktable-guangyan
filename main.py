@@ -1,13 +1,13 @@
-"""Entry point executed by darktable inside the same Flatpak."""
+"""Entry point executed inside Flatpak or a dedicated native Python environment."""
 
-import os, sys, json, traceback, warnings
+import os, sys, json, warnings
 from pathlib import Path
 
 # darktable can replace LANG=zh_CN.UTF-8 with zh_CN (GB2312) at runtime.
 # A running copy of the old Lua panel still starts us without -X utf8.
 # Re-exec before resolving __file__ or loading any extension modules. Recover
 # the original filesystem bytes instead of interpreting them a second time.
-if __name__ == "__main__" and sys.getfilesystemencoding() != "utf-8":
+if __name__ == "__main__" and os.name != "nt" and sys.getfilesystemencoding() != "utf-8":
     os.execve(
         sys.executable,
         [sys.executable, "-I", "-B", "-X", "utf8", *map(os.fsencode, sys.argv)],
@@ -15,7 +15,11 @@ if __name__ == "__main__" and sys.getfilesystemencoding() != "utf-8":
     )
 
 ROOT = Path(__file__).resolve().parent
-sys.path[:0] = [str(ROOT), str(ROOT / "lib")]
+sys.path.insert(0, str(ROOT))
+NATIVE = sys.platform in ("win32", "darwin")
+if not NATIVE:
+    sys.path.insert(1, str(ROOT / "lib"))
+import gy_log
 
 
 def catalog_gps(job):
@@ -36,24 +40,26 @@ def main(job, source, mode, count):
     from export_copy import MetadataWarning
     import numpy as np
 
-    rgb, icc = read_with_profile(job / "input.png")
+    with gy_log.stage("input"):
+        rgb, icc = read_with_profile(job / "input.png")
     if rgb.dtype != np.uint16 and ((job / "catalog").exists() or source.suffix.lower() == ".arw"):
         raise ValueError("收到旧版 8 位输入，请重启 darktable 以加载 16 位面板")
-    d = Detector()
+    with gy_log.stage("models"):
+        d = Detector()
     try:
-        a = d.analyze(rgb)
+        with gy_log.stage("detection"):
+            a = d.analyze(rgb)
+        gy_log.event("analysis", faces=len(a.faces), poses=len(a.poses), depth=rgb.itemsize * 8)
     finally:
         d.close()
     if mode == "edit":
         from studio import edit
 
-        prefs = (
-            Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-            / "darktable"
-            / "guangyan.json"
-        )
-        p = edit(scaled(rgb, 1550), a, count, prefs)
+        prefs = gy_log.BASE / "guangyan.json"
+        with gy_log.stage("editor"):
+            p = edit(scaled(rgb, 1550), a, count, prefs)
         if p is None:
+            gy_log.event("editor", "cancel")
             return
     elif mode == "quick":
         p = dict(NATURAL)
@@ -65,11 +71,24 @@ def main(job, source, mode, count):
         # Coordinates of local brush corrections apply only to the reference frame.
         write_json(job / "params.json", {k: v for k, v in p.items() if k != "strokes"})
     settings = p.pop("_export", {})
-    result = render(rgb, a, p)
+    with gy_log.stage(
+        "render",
+        lut="external" if p.get("cube_path") else "builtin" if p.get("profile") else "none",
+    ):
+        result = render(rgb, a, p)
     if not settings and np.array_equal(result, rgb):
+        gy_log.event("render", "unchanged")
         (job / "skip").write_text("unchanged", encoding="utf-8")
         return
-    with warnings.catch_warnings(record=True) as notices:
+    with (
+        gy_log.stage(
+            "save",
+            format=settings.get("fmt", "png"),
+            depth=settings.get("depth", rgb.itemsize * 8),
+            metadata=bool(settings.get("metadata", True)),
+        ),
+        warnings.catch_warnings(record=True) as notices,
+    ):
         warnings.simplefilter("always", MetadataWarning)
         dest = save_copy(
             result,
@@ -83,7 +102,7 @@ def main(job, source, mode, count):
         )
     issues = [str(n.message) for n in notices if issubclass(n.category, MetadataWarning)]
     if issues:
-        print(*issues, file=sys.stderr, sep="\n")
+        gy_log.event("metadata", "warning", count=len(issues))
         if (job / "catalog").exists():
             (job / "notice").write_text(issues[0], encoding="utf-8")
     # Lua reads the path in binary mode. Keep the exact filesystem bytes.
@@ -93,12 +112,32 @@ def main(job, source, mode, count):
 if __name__ == "__main__":
     folder = Path(sys.argv[1])
     try:
+        context = folder / "config"
+        if context.is_file():
+            gy_log.setup(
+                Path(os.fsdecode(context.read_bytes())), folder.name.removeprefix("guangyan-")
+            )
+        else:
+            gy_log.setup(gy_log.BASE)
+        gy_log.event(
+            "worker", "begin", mode=sys.argv[3], count=int(sys.argv[4]), **gy_log.environment()
+        )
+        if NATIVE:
+            from native.runtime import prepare_environment
+
+            prepare_environment()
         from gy_locale import configure_locale
 
         configure_locale()
-        main(folder, Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+        source = (
+            os.fsdecode((folder / "source").read_bytes())
+            if sys.argv[2] == "@source" and (folder / "source").is_file()
+            else sys.argv[2]
+        )
+        main(folder, Path(source), sys.argv[3], int(sys.argv[4]))
+        gy_log.event("worker")
     except Exception as e:
-        traceback.print_exc()
+        gy_log.event("worker", "failed", exc=e)
         (folder / "error").write_text(
             type(e).__name__ + " " + str(e)[:165], encoding="utf-8", errors="backslashreplace"
         )

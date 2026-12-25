@@ -23,10 +23,18 @@ def _candidates(env):
         yield default + ".UTF-8"
         yield lang + ".UTF-8"
     yield "C.UTF-8"
+    yield "en_US.UTF-8"
+    yield "UTF-8"
 
 
 def configure_locale():
     """Run once in the isolated worker, before GTK starts any threads."""
+    if os.name == "nt":
+        # MSVCRT has no nl_langinfo. Try the universal CRT UTF-8 code page.
+        try:
+            return locale.setlocale(locale.LC_CTYPE, ".UTF8")
+        except locale.Error:
+            return locale.setlocale(locale.LC_CTYPE, "")
     for candidate in dict.fromkeys(_candidates(os.environ)):
         try:
             locale.setlocale(locale.LC_ALL, candidate)

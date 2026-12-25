@@ -4,6 +4,7 @@ import ctypes as C
 from functools import lru_cache
 import io
 import os
+import sys
 
 import cv2 as cv
 import numpy as np
@@ -26,7 +27,12 @@ _TO8 = np.rint(np.arange(65536, dtype=np.float64) / 257).astype("u1")
 
 @lru_cache(maxsize=1)
 def _cms():
-    lib = C.CDLL("liblcms2.so.2")
+    library = "liblcms2.so.2"
+    if sys.platform in ("darwin", "win32"):
+        from native.runtime import lcms_library
+
+        library = lcms_library()
+    lib = C.CDLL(library)
     ptr, u32 = C.c_void_p, C.c_uint32
     for name, result, args in (
         ("cmsOpenProfileFromMem", ptr, [ptr, u32]),
@@ -78,6 +84,14 @@ def _orient(x, code):
     return np.ascontiguousarray(x)
 
 
+def decode_bgr(path):
+    if os.name == "nt":
+        # cv.imread uses a narrow filename on some Windows builds.
+        with open(path, "rb") as stream:
+            return cv.imdecode(np.frombuffer(stream.read(), dtype="u1"), cv.IMREAD_UNCHANGED)
+    return cv.imread(os.fspath(path), cv.IMREAD_UNCHANGED)
+
+
 def read_with_profile(path, depth=None, alpha=False):
     """Return straight RGB(A) and its sRGB ICC. Keep native depth by default."""
     if depth not in (None, 8, 16):
@@ -90,7 +104,7 @@ def read_with_profile(path, depth=None, alpha=False):
             tags = Image.Exif()
             tags.load(header.info["exif"])
             code = tags.get(274, 1)
-    bgr = cv.imread(os.fspath(path), cv.IMREAD_UNCHANGED)
+    bgr = decode_bgr(path)
     if bgr is None or bgr.dtype not in (np.uint8, np.uint16):
         raise ValueError("无法无损读取 8/16 位图像")
     if depth is None:

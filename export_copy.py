@@ -16,11 +16,13 @@ import shutil
 import subprocess
 import tempfile
 import warnings
+import sys
+import gy_log
 
 from PIL import Image
 import cv2 as cv
 import numpy as np
-from rgbio import SRGB, to8
+from rgbio import SRGB, to8, decode_bgr
 
 _FORMATS = {
     "png": ("PNG", ".png"),
@@ -121,22 +123,43 @@ class MetadataWarning(UserWarning):
     """The copy was made, but a metadata container or tag has a limitation."""
 
 
-def _exif(args, pass_fds=(), config=""):
-    binary = "/app/bin/exiftool"
-    if not os.path.isfile(binary):
-        binary = shutil.which("exiftool")
-    if not binary:
-        raise OSError("未找到 ExifTool，无法保留原片元数据")
+def _exif(args, pass_fds=(), config="", cwd=None):
+    if sys.platform in ("win32", "darwin"):
+        from native.runtime import exiftool_command
+
+        command = exiftool_command()
+    else:
+        binary = "/app/bin/exiftool"
+        if not os.path.isfile(binary):
+            binary = shutil.which("exiftool")
+        if not binary:
+            raise OSError("未找到 ExifTool，无法保留原片元数据")
+        command = [binary]
+    command.extend(["-config", str(config)])
+    options = {}
+    if sys.platform == "win32":
+        # Perl must receive UTF-8 bytes, independent of the console code page.
+        # File names cannot supply additional ExifTool options.
+        if any("\n" in arg or "\r" in arg for arg in args):
+            raise ValueError("文件路径中包含换行符")
+        command.extend(["-charset", "filename=UTF8", "-@", "-"])
+        options.update(input="\n".join(args) + "\n", creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        command.extend(args)
+        options.update(
+            pass_fds=pass_fds,
+            env={**os.environ, "LC_ALL": "C.UTF-8" if sys.platform == "linux" else "en_US.UTF-8"},
+        )
     try:
         result = subprocess.run(
-            [binary, "-config", str(config), *args],
+            command,
             capture_output=True,
             timeout=90,
             encoding="utf-8",
             errors="replace",
-            pass_fds=pass_fds,
             check=False,
-            env={**os.environ, "LC_ALL": "C.UTF-8"},
+            cwd=cwd,
+            **options,
         )
     except subprocess.TimeoutExpired as exc:
         raise OSError("ExifTool 处理元数据超时") from exc
@@ -273,7 +296,23 @@ def _metadata(src, dst, width, height, gps, icc_file=None):
         path = os.fspath(src.absolute())
         # -TagsFromFile treats percent escapes as filename templates. Use
         # a read-only inherited FD for literal paths containing a percent.
-        if "%" in path:
+        if "%" in path and sys.platform != "linux":
+            # Use a relative alias to keep percent templates in *directory*
+            # names out of TagsFromFile on systems without /proc/self/fd.
+            alias = dst.parent / ("source" + src.suffix if "%" not in src.suffix else "source")
+            try:
+                os.link(src, alias)
+            except OSError:
+                shutil.copyfile(src, alias)
+            try:
+                _exif(
+                    [*options, "-TagsFromFile", alias.name, *_COPY, *assignments],
+                    config=config,
+                    cwd=dst.parent,
+                )
+            finally:
+                alias.unlink(missing_ok=True)
+        elif "%" in path:
             with src.open("rb") as handle:
                 fd = handle.fileno()
                 _exif(
@@ -329,6 +368,10 @@ def _metadata(src, dst, width, height, gps, icc_file=None):
 
 
 def _publish(staged, destination):
+    if os.name == "nt":
+        # Windows rename is no-replace and works on exFAT as well as NTFS.
+        os.rename(staged, destination)
+        return
     try:
         os.link(staged, destination)
         return
@@ -388,7 +431,17 @@ def save_copy(
                 if kind == "PNG"
                 else [cv.IMWRITE_TIFF_COMPRESSION, 8, cv.IMWRITE_TIFF_PREDICTOR, 2]
             )
-            if not cv.imwrite(str(staged), cv.cvtColor(image, cv.COLOR_RGB2BGR), options):
+            bgr = cv.cvtColor(image, cv.COLOR_RGB2BGR)
+            if os.name == "nt":
+                ok, encoded = cv.imencode(suffix, bgr, options)
+                if ok:
+                    with staged.open("xb") as out:
+                        out.write(memoryview(encoded))
+                del encoded
+            else:
+                ok = cv.imwrite(str(staged), bgr, options)
+            del bgr
+            if not ok:
                 raise OSError("写入 16 位图像失败")
             icc_file = Path(folder) / "sRGB.icc"
             icc_file.write_bytes(icc_profile)
@@ -398,7 +451,8 @@ def save_copy(
                     handle, format=kind, icc_profile=icc_profile, **options
                 )
         if metadata:
-            _metadata(source, staged, image.shape[1], image.shape[0], gps, icc_file)
+            with gy_log.stage("metadata", format=kind):
+                _metadata(source, staged, image.shape[1], image.shape[0], gps, icc_file)
         elif icc_file:
             _exif(["-overwrite_original", "-ICC_Profile<=" + str(icc_file), str(staged.absolute())])
         if depth == 16:
@@ -414,7 +468,7 @@ def save_copy(
                     raise OSError("导出的图片没有保留 16 位 RGB，已取消保存")
             # Verify the exact staged file after metadata rewriting. This also
             # catches codecs silently reducing precision or swapping channels.
-            check = cv.imread(str(staged), cv.IMREAD_UNCHANGED)
+            check = decode_bgr(staged)
             if (
                 check is None
                 or check.dtype != np.uint16

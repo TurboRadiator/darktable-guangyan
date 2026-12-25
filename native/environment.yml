@@ -1,0 +1,13 @@
+name: guangyan-04
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - pip
+  - gtk3=3.24
+  - pygobject>=3.50,<4
+  - pycairo
+  - adwaita-icon-theme
+  - lcms2
+  - exiftool>=13

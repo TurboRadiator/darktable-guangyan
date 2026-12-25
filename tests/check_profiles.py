@@ -21,6 +21,7 @@ def check(folder):
     empty = Analysis([], [], np.zeros(rgb.shape[:2], dtype="u1"))
     path = folder / "效果 35.cube"
     seen = set()
+    rgb16 = rng.integers(0, 65536, rgb.shape, dtype="u2")
     for entries in profiles.collections().values():
         for key in entries:
             p = {"profile": key}
@@ -34,9 +35,13 @@ def check(folder):
             profiles.export(path, p)
             reloaded = engine.render(rgb, empty, {"cube_path": str(path)})
             assert np.array_equal(reloaded, profiles.apply(rgb, p)), key
+            reloaded16 = engine.render(rgb16, empty, {"cube_path": str(path)})
+            expected16 = profiles.apply(rgb16, p).astype("i4")
+            assert reloaded16.dtype == rgb16.dtype
+            assert np.max(np.abs(reloaded16 - expected16)) <= 1, key
     assert np.array_equal(rgb, original)
     assert len(seen) >= len(profiles.CAMERA) + len(profiles.FILM)
-    print(f"{len(seen)} unique profile outputs and 35% baked LUTs passed.")
+    print(f"{len(seen)} unique profile outputs and 8/16-bit 35% baked LUTs passed.")
     # Both tagged sRGB and untagged RGB must preserve the code values.
     srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
     img = folder / "input.png"

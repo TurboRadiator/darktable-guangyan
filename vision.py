@@ -17,6 +17,44 @@ def scaled(rgb, side):
     )
 
 
+def _analysis_light(rgb):
+    """Lift deep shadows for inference, leaving the full-depth source alone."""
+    gray = cv.cvtColor(scaled(rgb, 240), cv.COLOR_RGB2GRAY)
+    white = np.percentile(gray, 93)
+    if white >= 57:
+        return rgb
+    gain = min(32.0, 150.0 / max(white, 1))
+    codes = np.arange(256, dtype=np.float32)
+    table = np.rint(codes * gain / (1 + codes * ((gain - 1) / 255)))
+    return cv.LUT(rgb, table.astype(np.uint8))
+
+
+def _square(center, side, w, h):
+    side = min(int(side), w, h)
+    x, y = np.clip(np.rint(center).astype(int) - side // 2, 0, [w - side, h - side])
+    return x, y, side, side
+
+
+def _span(face):
+    return float(np.linalg.norm(face[10] - face[152]))
+
+
+def _tiles(w, h):
+    """A bounded second scale for distant people, including in group shots."""
+    if min(w, h) < 210 or max(w, h) < 420:
+        return
+    side = min(w, h, max(260, int(0.16 * max(w, h))))
+
+    def starts(length):
+        return np.linspace(
+            0, length - side, 1 + min(9, int(np.ceil((length - side) / (0.66 * side)))), dtype=int
+        )
+
+    for y in starts(h):
+        for x in starts(w):
+            yield x, y, side, side
+
+
 class Detector:
     def __init__(self):
         import mediapipe as mp
@@ -25,7 +63,9 @@ class Detector:
         V = mp.tasks.vision
 
         def model(name):
-            return mp.tasks.BaseOptions(model_asset_path=str(MODEL / name))
+            # Native file APIs can fail for non-ASCII Windows paths. Have
+            # Python open the asset and pass its bytes to the Tasks runtime.
+            return mp.tasks.BaseOptions(model_asset_buffer=(MODEL / name).read_bytes())
 
         self.fm = V.FaceLandmarker.create_from_options(
             V.FaceLandmarkerOptions(
@@ -62,7 +102,7 @@ class Detector:
         # Only the small ML input needs SRGB8. Render samples stay native.
         from rgbio import to8
 
-        rgb = to8(scaled(rgb, 1800))
+        rgb = _analysis_light(to8(scaled(rgb, 1800)))
         h, w = rgb.shape[:2]
         frame = self.image(rgb)
         parts = self.seg.segment(self.image(scaled(rgb, 850))).category_mask.numpy_view().copy()
@@ -77,43 +117,86 @@ class Detector:
                 poses.append(a)
         faces = []
 
-        def scan(x, y, ww, hh):
-            if min(ww, hh) < 56:
+        def candidates(x, y, ww, hh):
+            if min(ww, hh) < 56 or len(faces) >= 10:
                 return
             crop = rgb[y : y + hh, x : x + ww]
+            # Backlit portraits often look bright in the full frame, but a
+            # tile or a pose-centred crop can be entirely in shadow.
+            if ww < w or hh < h:
+                crop = _analysis_light(crop)
             for lm in self.fm.detect(self.image(crop)).face_landmarks:
+                if len(faces) >= 10:
+                    break
                 a = np.array([(p.x * ww + x, p.y * hh + y) for p in lm], np.float32)
-                if not np.isfinite(a).all() or len(a) < 478:
+                if len(a) < 478 or not np.isfinite(a).all():
                     continue
-                span = np.linalg.norm(a[10] - a[152])
+                span = _span(a)
                 if span < 24 or np.linalg.norm(a[33] - a[263]) < 8:
                     continue
-                if any(np.linalg.norm(a[1] - b[1]) < 0.38 * span for b in faces):
+                if any(np.linalg.norm(a[1] - b[1]) < 0.39 * max(span, _span(b)) for b in faces):
                     continue
-                faces.append(a)
+                yield a
 
-        scan(0, 0, w, h)
-        # Re-detect small faces near a pose before falling back to overlapping tiles.
+        faces.extend(candidates(0, 0, w, h))
         for pose in poses:
             nose = pose[0, :2] * [w, h]
             if pose[0, 2] < 0.55 or any(
-                np.linalg.norm(f[1] - nose) < 0.48 * np.linalg.norm(f[10] - f[152]) for f in faces
+                np.linalg.norm(f[1] - nose) < 0.48 * _span(f) for f in faces
             ):
                 continue
-            r = int(
-                np.clip(
-                    np.linalg.norm((pose[7, :2] - pose[8, :2]) * [w, h]) * 2.4, 72, min(w, h) * 0.47
-                )
-            )
-            x, y = np.clip(np.rint(nose).astype(int) - r, 0, np.maximum([w - 2 * r, h - 2 * r], 0))
-            scan(x, y, min(2 * r, w), min(2 * r, h))
-        if not faces and min(w, h) > 340 and (poses or (parts == 3).sum() > 80):
-            d = int(min(w, h) * 0.60)
-            for y in np.linspace(0, h - d, 3, dtype=int):
-                for x in np.linspace(0, w - d, 3, dtype=int):
-                    scan(x, y, d, d)
+            ears = np.linalg.norm((pose[7, :2] - pose[8, :2]) * [w, h])
+            faces.extend(candidates(*_square(nose, max(144, ears * 4.8), w, h)))
+
+        # The global segmenter and pose model can both miss a distant face.
+        # Search small overlapping squares even if a larger face was found.
+        # Require a second consistent, centred mesh to reject tile fragments.
+        for x, y, side, _ in _tiles(w, h):
+            if len(faces) >= 10:
+                break
+            center = np.float32([x + side / 2, y + side / 2])
+            if any(np.linalg.norm(f[1] - center) < 0.47 * _span(f) for f in faces):
+                continue
+            patch = rgb[y : y + side : 4, x : x + side : 4]
+            if np.ptp(patch[..., 1]) < 4:
+                continue
+            for probe in candidates(x, y, side, side):
+                span = _span(probe)
+                if span > 0.90 * side:
+                    continue
+                for f in candidates(*_square(probe[1], max(96, 2.45 * span), w, h)):
+                    if (
+                        np.linalg.norm(probe[1] - f[1]) < 0.23 * span
+                        and 0.72 * span < _span(f) < 1.33 * span
+                    ):
+                        faces.append(f)
+                        break
+        for f in faces:
+            self._recover_face(rgb, f, parts)
         faces.sort(key=lambda f: f[1, 0])
         return Analysis([f / np.float32([w, h]) for f in faces], poses, parts)
+
+    def _recover_face(self, rgb, face, parts):
+        """Re-segment missing facial skin on a head crop, only inside the mesh."""
+        h, w = rgb.shape[:2]
+        sy, sx = parts.shape[0] / h, parts.shape[1] / w
+        x, y, a, b = _square((face[10] + face[152]) / 2, max(122, _span(face) * 2.3), w, h)
+        x0, y0, x1, y1 = round(sx * x), round(sy * y), round(sx * (x + a)), round(sy * (y + b))
+        old = parts[y0:y1, x0:x1]
+        local = np.rint(face * [sx, sy] - [x0, y0]).astype(np.int32)
+        hull = np.zeros_like(old)
+        cv.fillConvexPoly(hull, cv.convexHull(local), 1)
+        core = hull.astype(bool)
+        if not core.any():
+            return
+        score = np.mean(old[core] == 3)
+        if score >= 0.88:
+            return
+        crop = _analysis_light(rgb[y : y + b, x : x + a])
+        new = self.seg.segment(self.image(scaled(crop, 512))).category_mask.numpy_view().copy()
+        new = cv.resize(new, old.shape[1::-1], interpolation=cv.INTER_NEAREST)
+        if np.mean(new[core] == 3) > score + 0.07:
+            old[core & (new == 3)] = 3
 
 
 class Analysis:

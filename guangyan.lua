@@ -1,11 +1,56 @@
 -- Guangyan. Load from the user's luarc. No external-editor or host privileges.
-return function(root)
+return function(root, python)
   local dt = require "darktable"
   local name = "guangyan"
   local busy, installed = false, false
   local M = {}
+  local windows = dt.configuration.running_os == "windows"
+  local config = dt.configuration.config_dir
+  local stage = "start"
+  local run = ""
+  local function log(status, code)
+    -- Only constant stage/status values and numbers. No file names or errors.
+    pcall(function()
+      local path = config.."/guangyan-launch.log"
+      local f = io.open(path,"ab")
+      if not f then return end
+      if (f:seek("end") or 0) > 131072 then
+        f:close()
+        os.remove(path..".1")
+        os.rename(path,path..".1")
+        f = io.open(path,"ab")
+        if not f then return end
+      end
+      local dt_ver = (tostring(dt.configuration.version):match("[%d.]+") or "unknown")
+      f:write(string.format('{"time":"%s","run":"%s","stage":"%s","status":"%s","code":%d,"dt":"%s","os":"%s"}\n',
+        os.date("!%Y-%m-%dT%H:%M:%SZ"),run,stage,status,tonumber(code) or 0,
+        dt_ver,dt.configuration.running_os))
+      f:close()
+    end)
+  end
   local function quote(s)
+    if windows then
+      if s:find('[%%!"\r\n]') then error("请使用不含百分号、感叹号或引号的安装目录和配置目录") end
+      return '"' .. s .. '"'
+    end
     return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+  end
+  local function execute(script,args)
+    -- dt.control.execute uses system(). Never interpolate user photo paths.
+    local cmd = quote(python or "python3").." -I -B -X utf8 "..quote(root.."/"..script)
+    for _,v in ipairs(args) do cmd=cmd.." "..quote(tostring(v)) end
+    if windows then
+      cmd='"'..cmd..'"'
+    else
+      cmd="OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 "..cmd
+    end
+    return dt.control.execute(cmd)
+  end
+  local function write(path,content)
+    local f=assert(io.open(path,"wb"))
+    local ok,err=f:write(content)
+    local closed=f:close()
+    assert(ok and closed,err)
   end
   local function read(path)
     local f = io.open(path, 'rb')
@@ -15,15 +60,21 @@ return function(root)
     return s
   end
   local function cleanup(dir)
-    for _, file in ipairs({'input.png','result','params.json','error','skip','catalog','notice'}) do
+    for _, file in ipairs({'input.png','source','config','result','params.json','error','skip','catalog','notice'}) do
       os.remove(dir..'/'..file)
     end
-    os.remove(dir)
+    if windows then
+      execute("gy_job.py",{"close",dir})
+    else
+      os.remove(dir)
+    end
   end
   local function run_one(image,dir,mode,count)
     for _, file in ipairs({'input.png','result','error','skip','catalog','notice'}) do
       os.remove(dir..'/'..file)
     end
+    stage="darktable_png"
+    log("begin")
     local fmt = dt.new_format("png")
     fmt.bpp = 16
     fmt.max_width, fmt.max_height = 0, 0
@@ -38,7 +89,9 @@ return function(root)
     if not header or header:byte(25) ~= 16 then
       error("darktable 未生成 16 位 PNG，请检查导出格式")
     end
-    local source = image.path..'/'..image.filename
+    local source = image.path..(windows and "\\" or "/")..image.filename
+    write(dir.."/source",source)
+    write(dir.."/config",config)
     -- If the original has no GPS fix, pass any location assigned in darktable.
     -- Do not interpolate private coordinates into command-line arguments.
     local catalog = assert(io.open(dir..'/catalog', 'wb'))
@@ -54,12 +107,10 @@ return function(root)
       if coordinate(image.elevation,100000) then write_coord(image.elevation) end
     end
     catalog:close()
-    -- Preserve darktable's language. Protect argv until the worker has
-    -- selected a matching installed locale. Python -I ignores PYTHONUTF8.
-    local cmd = "OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python3 -I -B -X utf8 "
-      .. quote(root.."/main.py")
-      .. " "..quote(dir).." "..quote(source).." "..quote(mode).." "..tostring(count)
-    local code = dt.control.execute(cmd)
+    stage="worker_launch"
+    log("begin")
+    local code=execute("main.py",{dir,"@source",mode,count})
+    log(code==0 and "exit" or "failed",code)
     local result = read(dir..'/result')
     local err = read(dir..'/error')
     if err then error(err) end
@@ -68,20 +119,29 @@ return function(root)
       if code ~= 0 then error("运行失败，请运行 install.py --offline 检查依赖") end
       return 'cancel'
     end
+    stage="import"
     local copy = dt.database.import(result)
     if not copy then error("副本已保存，自动导入失败") end
     copy:group_with(image)
     copy.rating = image.rating
+    log('ok')
     return 'done',copy
   end
   function M.run(mode, inputs)
     if busy then dt.print("光颜正在处理，请稍候"); return end
     local images = inputs or dt.gui.action_images
     if #images==0 then dt.print("请先选择照片"); return end
-    local tmp = io.popen('mktemp -d /tmp/guangyan.XXXXXXXXXXXX','r')
-    local dir = tmp:read('*l')
-    tmp:close()
-    if not dir then dt.print("光颜无法创建临时目录"); return end
+    stage="job"
+    run=string.format("%x-%08x",os.time(),math.random(0,0x7fffffff))
+    local dir=dt.configuration.tmp_dir.."/guangyan-"..run
+    -- Atomic private mkdir. A collision fails closed and never reuses a job.
+    local created,code=pcall(execute,"gy_job.py",{"create",dir})
+    if not created or code~=0 then
+      log("failed",code)
+      dt.print("光颜无法启动 Python 或创建临时目录，请查看 guangyan-launch.log")
+      return
+    end
+    log("ok")
     busy = true
     local stop = false
     local job = dt.gui.create_job("光颜 · AI 人像精修",true,function() stop=true end)
@@ -93,6 +153,7 @@ return function(root)
         local success,status,copy=pcall(run_one,img,dir,i==1 and mode or "reuse",#images)
         if not success then
           failed=failed+1
+          log('failed')
           why=tostring(status):match("([^:]+)$") or tostring(status)
           dt.print_error("Guangyan: "..tostring(status))
           if i==1 and not read(dir..'/params.json') then break end
@@ -103,7 +164,11 @@ return function(root)
       end
     end)
     busy=false
-    cleanup(dir)
+    stage="cleanup"
+    local cleared=pcall(cleanup,dir)
+    if not cleared then log("failed") end
+    stage="batch"
+    log((ok and failed==0) and "ok" or "failed",failed)
     job.valid=false
     if not ok then dt.print_error(tostring(err));dt.print("光颜 · 出错 "..tostring(err));return end
     local msg=string.format("光颜 · 导入 %d 张，跳过 %d 张，失败 %d 张",done,skipped,failed)
