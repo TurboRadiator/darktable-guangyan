@@ -97,3 +97,10 @@ Names of local profiles identify the source experiment. They imply no vendor
 endorsement. Additional metadata compatibility checks used small public
 [ExifTool test fixtures](https://github.com/exiftool/exiftool/tree/master/t/images)
 without embedding the fixtures in the plugin. FFmpeg is optional for LUT tests.
+
+
+## Native desktop environments and v0.4 tests
+
+Windows x64 and macOS arm64 use [Miniforge](https://github.com/conda-forge/miniforge), [conda-forge](https://conda-forge.org/) runtime packages listed in [environment.yml](native/environment.yml), and Python wheels listed in [requirements.txt](native/requirements.txt). These dependencies, operating system fonts and Google models are installed separately. Native hosts use the environment's GTK 3, PyGObject, Cairo, LittleCMS, Perl and ExifTool. The editor will also use suitable installed system fonts to render captions.
+
+The additional portrait evaluation used test images from [Matplotlib](https://github.com/matplotlib/matplotlib/tree/main/lib/matplotlib/mpl-data/sample_data), [scikit-image](https://github.com/scikit-image/scikit-image/tree/v0.24.0/skimage/data), [face_recognition](https://github.com/ageitgey/face_recognition/tree/master/examples) and [OpenCV](https://github.com/opencv/opencv/tree/4.x/samples/data). They are not included in the repository or used to train any models. Camera and film names refer to creative color targets. No manufacturer LUT or proprietary camera data is included.

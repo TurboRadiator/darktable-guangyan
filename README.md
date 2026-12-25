@@ -1,18 +1,28 @@
 # 光颜 · Guangyan for darktable
 
-**Linux x86-64 · darktable Flatpak · v0.3.0 · [GPL-3.0-or-later](LICENSE)**
+**v0.4.0 · Linux Flatpak · Windows x64 · macOS Apple Silicon · [GPL-3.0-or-later](LICENSE)**
 
 光颜是 darktable 的本地人像精修插件。先在暗房调好曝光和白平衡，再打开光颜处理肤质、脸型、体态和色彩。保存时，光颜把全尺寸副本写到原片旁边。darktable 会自动导入副本，将它与原片分组，并沿用原片的星级。原片保持不变。
 
-Guangyan adds offline portrait retouching and batch editing to darktable on Linux. It saves a new 16-bit PNG by default. The editor uses Simplified Chinese. [English quick start](#english-quick-start)
+Guangyan adds offline portrait retouching and batch editing to darktable. It saves a new 16-bit PNG by default. The editor uses Simplified Chinese. [English quick start](#english-quick-start)
 
 [安装](#安装) · [第一张照片](#第一张照片) · [批量处理](#批量处理) · [导出与隐私](#导出与隐私) · [常见问题](#常见问题) · [全部控件](CONTROLS.md) · [测试记录](TESTING.md)
 
 ## 安装
 
+| 系统 | 入口 |
+| --- | --- |
+| Linux x86-64 · Flatpak | 下方安装命令 |
+| Windows x64 | 安装 Miniforge3 后打开 `native\install-windows.cmd` |
+| macOS 15+ · Apple 芯片 | 安装 arm64 Miniforge3 后运行 `bash native/install-macos.command` |
+
+原生版的依赖、安装、自检、路径和已测范围详见 [Windows / macOS 说明](native/README.md)。桌面集成在 Linux 实测。三种版本均需 darktable 启用 Lua。升级后请完整退出并重新打开 darktable。
+
+### Linux Flatpak
+
 光颜在 [Flathub 版 darktable](https://flathub.org/apps/org.darktable.Darktable) 内运行。主机需要 Git、Python 3 和 Flatpak。安装器会检查 **darktable 沙箱内的 Python 是否为 3.14**，以及运行环境是否为 x86-64。无需更换系统 Python。
 
-项目在 Ubuntu 24.04、darktable 5.6.2、Lua API 9.7 和 GNOME 51 运行时上做过测试。运行时还需提供 GTK 3、PyGObject、Cairo、LittleCMS 2 和 ExifTool。其他打包方式和平台尚未验证。
+项目在 Ubuntu 24.04、darktable 5.6.2、Lua API 9.7 和 GNOME 51 运行时上做过测试。运行时还需提供 GTK 3、PyGObject、Cairo、LittleCMS 2 和 ExifTool。其他 Linux 打包方式尚未验证。
 
 如果已配置 Flathub，但还没有安装 Flatpak 版 darktable，先运行下面的命令。已有 Flatpak 版的用户可以跳过这一步。
 
@@ -49,6 +59,8 @@ python3 install.py --verify
 | 保留皮肤纹理 | 从「一键预设」中的「原生肌理」开始，在「肤质精修」里微调磨皮和肌理。用「局部画笔」的消除笔处理小瑕疵。 |
 | 调整下颌线 | 选择「下颌清晰」，或先在「面部重塑」里把「减双下巴」调到 30 至 50，再根据预览微调。放大检查下巴、衣领和头发边缘。 |
 | 调整肩颈和姿态 | 用「自动美体」调整肩颈、腰胯和四肢，用「姿态优化」调整双肩平衡和躯干。检查人物旁的门框、栏杆等直线。 |
+| 给脸部补光 | 在「面部光影」中先试 +10 到 +25。光照沿面部轮廓连续过渡，可单独调整高光、鼻影等。 |
+| 试妆 | 在「唇颊与牙齿」中试用淡杏、豆沙或冷莓，再微调腮红、唇色和各自的色调。这三个快捷组合保留原来的光线、滤镜和形变。 |
 | 调整肤色与光线 | 试用 28 款滤镜，或用八色 HSL 分别调节色相、饱和度和明度。还可以用曲线、人像光效和参考图追色。 |
 | 拼图或排版 | 在「构图与创作」中裁剪、加边框、文字和贴纸。拼图可加入 1 至 8 张附图，只有主图应用当前人像和调色参数。 |
 
@@ -68,7 +80,9 @@ python3 install.py --verify
 
 ## 胶片与相机
 
-「胶片与相机」提供 4 种相机与扫描风格、6 种胶片风格。点缩略图预览，用「模拟强度」混合原图与效果。一次可使用一种内置风格或外部色表，也可以再叠加普通滤镜。内置风格由曲线和矩阵生成，仓库不包含私有研究色表或厂商认证配置。
+工作台左侧打开「胶片与相机」，在右侧下拉框切换系列。点缩略图预览，用「模拟强度」混合原图与效果。一次可使用一种内置风格或外部色表，也可以再叠加普通滤镜。若只想调色，请先点「全部重置」。
+
+公开版包含 48 款模拟。新加入的 38 款包括哈苏 H 系列 CCD、X1D、X2D，理光 GR、富士数码、柯达彩色、富士胶片，以及黑白和电影胶片。前版的 10 款风格和可选本机色表继续可用。新配方采用原创参数，未经厂商认证或真机实拍标定。参见[色表来源、参数与试色计算](LUTS.md)。
 
 要在不同软件间复用配色，可以用「导入 .cube」和「导出 .cube」交换 3D LUT（三维颜色查找表）。请选择适用于非线性 sRGB 正片的色表，白点 D65，输入范围 0 至 1。光颜支持 2 至 256 阶三线性插值。用于 Log、负片反相或带一维预处理曲线的色表需要先转换。
 
@@ -110,7 +124,17 @@ exiftool -config guangyan.config -b -XMP-guangyan:RawMetadata "/path/to/DSC01234
 
 </details>
 
+## 本地诊断
+
+工作台上方的 **诊断日志** 可查看、复制或保存近期记录。若工作台打不开，在 Linux 运行 `python3 install.py --diagnose`，Windows 或 macOS 参照[原生安装指引](native/README.md)给各自的安装命令加 `--diagnose`。
+
+记录位于当前 darktable 配置目录。先看 `guangyan-launch.log` 中 darktable 显影、进程启动和图库导入的结果，再用同一 `run` 在 `guangyan.log` 中查模型、人脸数量、预览错误、渲染、元数据与保存耗时。时间统一为 UTC。日志达到约 128 KiB 和 512 KiB 时分别滚动保留一份旧记录。安装器和旧版 Lua 面板启动的工作进程也会记录自己的事件。
+
+光颜不上传日志。工作台导出的文本仅包含筛选过的字段，排除照片、文件路径、GPS、人物特征、原始异常消息和设备序列号。分享前仍建议检查。终端和第三方程序的原始输出可能含本机路径。
+
 ## 更新与卸载
+
+以下命令供 Linux Flatpak 版使用。原生版请用各自的安装入口和[维护选项](native/README.md)。
 
 安装器在当前用户的 `~/.var/app/org.darktable.Darktable/config/darktable/luarc` 中管理一段启动代码。修改已有文件前会在同一目录备份。如果使用自定义配置目录，安装、检查和卸载时都要用 `--config` 指定同一目录。
 
@@ -142,13 +166,17 @@ python3 install.py --verify
 
 ## 测试与项目资料
 
-[验证记录](TESTING.md) 提供了 14 个测试脚本的运行命令和公开样片来源。项目在两张 Sony α7R ARW 上分别导出 16 位 PNG 和 TIFF。关闭调整时，4 份副本的 RGB 像素都与各自收到的显影图逐值一致。这项测试覆盖这两张照片的显影和导出流程，其他相机的完整 RAW 流程仍待验证。
+[验证记录](TESTING.md) 提供了 17 个测试脚本的运行命令和公开样片来源。项目在两张 Sony α7R ARW 上分别导出 16 位 PNG 和 TIFF。关闭调整时，4 份副本的 RGB 像素都与各自收到的显影图逐值一致。这项测试覆盖这两张照片的显影和导出流程，其他相机的完整 RAW 流程仍待验证。
 
 [Lua 面板](guangyan.lua) 负责从 darktable 导出和导回照片。[工作台](studio.py) 提供预览和参数编辑。[人像检测](vision.py) 使用 MediaPipe，[渲染引擎](engine.py) 使用 OpenCV、NumPy 和 Pillow 处理图像，[导出模块](export_copy.py) 负责保存和回读校验。
 
 光颜按 [GPL-3.0-or-later](LICENSE) 发布。[第三方说明](THIRD_PARTY.md) 列出了依赖、模型、测试素材及各自的许可。功能设计参考了[醒图的公开产品说明](https://apps.apple.com/cn/app/id1500526240?platform=mac)。本项目独立开发，与该产品无官方合作关系，不包含其代码、专属色表或会员素材。
 
 ## English quick start
+
+For **Windows x64** or **macOS 15+ on Apple Silicon**, install Miniforge3 and use the [native launcher](native/README.md) for your system. Run `native\install-windows.cmd` on Windows or `bash native/install-macos.command` on macOS. Append `--verify` to check the installation or `--diagnose` for offline diagnostics. See [test coverage](TESTING.md) for platform limitations.
+
+### Linux
 
 Guangyan runs inside the [darktable Flatpak](https://flathub.org/apps/org.darktable.Darktable) on x86-64 Linux. The installer requires Git, Python 3 and Flatpak on the host. The **Flatpak runtime** must provide Python 3.14, GTK 3 and ExifTool. The [tested setup](TESTING.md) used Ubuntu 24.04 and darktable 5.6.2.
 

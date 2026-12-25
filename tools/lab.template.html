@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>光颜 · 3D LUT 试色台</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:0 32px 32px;max-width:1180px;background:#f5f4ef;color:#202720;font:15px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}header,section,.row,.pair,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}header{padding:26px 0 20px;border-bottom:1px solid #cdd1c8}header b{font-size:19px;letter-spacing:1px}small,.tag,.mono,output,td{font-variant-numeric:tabular-nums}.tag,small{font-size:12px;letter-spacing:.6px;color:#516356}.tag{border:1px solid #b9c9b9;border-radius:20px;padding:4px 11px}h1{font-size:clamp(28px,4vw,42px);line-height:1.15;letter-spacing:-1px;margin:0 0 10px}p{margin:0;color:#58635a}section{margin:30px 0 20px;align-items:flex-end}.box{padding:23px;background:#fffefa;border:1px solid #dedfd8;border-radius:20px;min-width:0}main{display:grid;grid-template-columns:330px 1fr;gap:16px}.box h2{margin:0 0 14px;font-size:18px}.no{font:600 13px ui-monospace,monospace;color:#598564;margin-right:10px}select,button,input{font:inherit;color:inherit;accent-color:#24634e}select,button,input[type=number]{background:white;border:1px solid #cbd1c7;border-radius:8px}select{width:100%;padding:10px;font-weight:600}button{padding:6px 13px;cursor:pointer}button:hover,button:focus{border-color:#2a6852}#caption{font-size:14px;min-height:53px;margin:10px 0}.row input[type=range]{width:100%;min-width:0}.row>label{font-weight:600;min-width:16px}.row{margin:9px 0}.row button{padding:0;height:26px;width:28px;border:1px solid #20272030;border-radius:50%}input[type=number]{padding:4px 6px;width:65px;text-align:right}input[type=color]{height:33px;width:54px;padding:0;border:0;background:transparent;cursor:pointer}hr{border:none;border-top:1px solid #dedfd8;margin:18px 0}.pair{align-items:stretch;gap:0;overflow:hidden;border-radius:14px}.pair article{width:50%;min-height:186px;display:flex;flex-direction:column;justify-content:space-between;padding:18px;font-weight:600}.pair strong{font:600 clamp(19px,3vw,31px)/1.2 ui-monospace,monospace}.pair span{display:block;font:14px/1.8 ui-monospace,monospace}.pair div{overflow-wrap:anywhere}#out16{padding:12px 0;font-size:13px}.mono,output,td{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace}#curve{height:74px;width:100%;display:block}#meta{font-size:13px}#colors{gap:6px;margin-top:12px;flex-wrap:wrap}.wide{margin-top:16px}.grid{display:grid;grid-template-columns:34% 1fr;gap:20px}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{padding:5px 8px;text-align:left;border-bottom:1px solid #ecede7;font-size:13px}th{color:#5d6a5e;font-weight:500}td i{display:inline-block;width:25px;height:13px;border-radius:3px;vertical-align:-2px;border:1px solid #0001;margin-right:8px}.bar{height:6px;width:70px;display:inline-block;margin-left:10px;background:#e6ede7;border-radius:6px;overflow:hidden}.bar b{display:block;height:100%;background:#297457}.em{color:#215e46;font-size:14px}.formula{font-size:14px;line-height:1.8;margin-top:13px;padding:12px;border-radius:10px;background:#eff4ed}#cube{width:100%;height:160px}.wide p{font-size:14px;margin-bottom:8px}footer{margin-top:20px;padding:0 3px}details{margin-top:16px}summary{cursor:pointer;font-weight:600;margin-bottom:8px}code{color:#2c654e}#reset{font-size:13px}#strength{width:100%;margin:2px 0 0}#strengthValue{color:#226646;font-weight:bold}
+@media(max-width:850px){body{padding:0 14px 26px}main{grid-template-columns:280px 1fr}.grid{grid-template-columns:1fr}.box{padding:16px}.pair article{padding:11px;min-height:150px}.pair span{font-size:12px}.tag{font-size:11px}section{margin:20px 0 15px}}
+@media(max-width:690px){main{grid-template-columns:1fr}#caption{min-height:0}header b{font-size:16px}td,th{padding:5px 3px;font-size:11px}.bar{display:none}.pair span{font-size:13px}header{padding:15px 0}footer{flex-wrap:wrap}}
+</style>
+<header><b>◩　光颜　/　COLOR LAB</b><span class="tag">离线运行 · sRGB D65</span></header>
+<section><div><h1>3D LUT 试色台</h1><p>从选定的颜色出发，看看一张色表如何改变它。</p></div><button id="reset">重置</button></section>
+<main>
+<div class="box"><h2><span class="no">01</span>选风格与颜色</h2>
+<select id="style" aria-label="相机与胶片风格"></select><p id="caption"></p>
+<div class="row"><label for="picker">输入色</label><span class="mono" id="hex"></span><input type="color" id="picker"></div>
+<div id="channels"></div><div class="row" id="colors"></div>
+<hr><div class="row"><label for="strength">模拟强度</label><output id="strengthValue"></output></div><input type="range" min="0" max="100" value="100" id="strength">
+</div>
+<div class="box"><h2><span class="no">02</span>查看结果</h2>
+<div class="pair"><article id="before"></article><article id="after"></article></div>
+<div id="out16" class="em"></div>
+<div class="row"><b>明度曲线</b><small>虚线为输入，实线为配方</small></div>
+<svg id="curve" role="img" aria-label="配方的明度曲线" viewBox="0 0 400 80" preserveAspectRatio="none"></svg>
+<p id="meta"></p></div></main>
+<div class="box wide grid">
+<div><h2><span class="no">03</span>八个顶点如何决定输出</h2>
+<p>每个通道有 33 个采样点。输入颜色落在一个小立方体内，离它越近的顶点通常权重越大。</p>
+<svg id="cube" role="img" aria-label="当前色块的八个采样点" viewBox="0 0 300 180"></svg>
+<div class="em mono" id="pos"></div>
+<div class="formula">权重 = 红轴权重 × 绿轴权重 × 蓝轴权重<br>查表色 = 八个顶点颜色的加权和<br>最终色 = 原色 + 强度 ×（查表色 − 原色）</div>
+</div>
+<div class="tablewrap"><table><thead><tr><th>编号</th><th>坐标 R G B</th><th>顶点输出 RGB</th><th>权重</th></tr></thead><tbody id="vertices"></tbody></table>
+<div class="row"><small>顶点颜色按 0–255 展示，计算使用浮点值</small><span id="sum" class="em"></span></div>
+<p class="formula" id="calc"></p></div></div>
+<div class="box wide"><h2><span class="no">04</span>这些数据从哪里来？</h2>
+<p>这里收录了光颜新增的全部 <b id="count"></b> 款风格。每款都是独立设计的创意配色。品牌与型号用于说明风格方向，未使用厂商色表、相机固件或实拍标定数据。</p>
+<p>彩色配方先用七个控制点塑造明暗，按色相调节色度和亮度，对常见肤色减弱变化，再加入阴影与亮部偏色，并平滑压缩超出色域的部分。黑白配方先混合 RGB 三个通道，再套用明度曲线。</p>
+<p>本页直接内嵌插件生成的 33³ 浮点色表。每张表含 35,937 组 RGB 输出。计算基于非线性 sRGB，颜色之外的颗粒、晕光、镜头或传感器特性不在模拟范围内。</p>
+<details><summary>查看当前配方的原始参数</summary><p id="source"></p><p>数据由 <code>profiles.py</code> 中的 <code>_SERIES</code> 与 <code>_bake</code> 生成。插件用 <code>lut3d.py</code> 三线性插值。页面用双精度计算并在最后取整，插件因精度与舍入方式不同，末位可能有差异。</p></details>
+</div>
+<footer><small>光颜 · 3D LUT 试色台</small><small>全部本地计算，无需上传照片或联网。</small></footer>
+<script id="data" type="application/json">@@LOOKS@@</script>
+<script id="math">
+function decode(entry) {
+ const raw=atob(entry.table), bytes=new Uint8Array(raw.length);
+ for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+ return new Float32Array(bytes.buffer);
+}
+function sample(table,rgb,strength){
+ const pos=rgb.map(v=>v*32), low=pos.map(v=>Math.min(31,Math.floor(v))), f=pos.map((v,i)=>v-low[i]);
+ const base=[0,0,0], vertices=[];
+ for(let n=0;n<8;n++){
+  const bits=[n&1,(n>>1)&1,(n>>2)&1], point=low.map((v,i)=>v+bits[i]);
+  const w=bits.reduce((a,b,i)=>a*(b?f[i]:1-f[i]),1);
+  const index=((point[0]*33+point[1])*33+point[2])*3;
+  const color=Array.from(table.slice(index,index+3));
+  color.forEach((v,i)=>base[i]+=v*w);
+  vertices.push({bits,point,color,w});
+ }
+ const result=base.map((v,i)=>rgb[i]+strength*.01*(v-rgb[i]));
+ return {result,vertices,base,pos,f};
+}
+</script>
+<script>
+const $=id=>document.getElementById(id);
+const looks=JSON.parse($("data").textContent), inputs=[], groups=new Map();
+for(const [i,d] of looks.entries()){
+ if(!groups.has(d.group)){let g=document.createElement("optgroup");g.label=d.group;groups.set(d.group,g);$("style").append(g)}
+ groups.get(d.group).append(new Option(d.name,i))
+}
+$("count").textContent=looks.length;
+let rgb=[206,142,107], grid;
+const hex=x=>"#"+x.map(v=>Math.round(v*255).toString(16).padStart(2,"0")).join("").toUpperCase();
+const scale=(x,max=255)=>x.map(v=>Math.round(v*max)).join(" ");
+const dec=x=>x.map(v=>(v*255).toFixed(2)).join("　");
+const factor=x=>x.map(v=>v/255);
+for(let i=0;i<3;i++){
+ const c="RGB"[i],row=document.createElement("div");
+ row.className="row";row.innerHTML='<label for="range'+i+'">'+c+'</label><input id="range'+i+'" type="range" min="0" max="255"><input type="number" aria-label="'+c+' 通道" min="0" max="255">';
+ $("channels").append(row);
+ const fields=Array.from(row.querySelectorAll("input"));inputs.push(fields);
+ for(let input of fields){input.oninput=()=>{if(input.value==="")return;rgb[i]=Math.round(Math.max(0,Math.min(255,+input.value)));render()}; input.onchange=()=>render()}
+}
+for(const [name,value] of Object.entries({"暖棕":"#ce8e6b","浅桃":"#eed0b4","深棕":"#704633","天空":"#50a5de","绿叶":"#557f44","朱红":"#cc4134","中灰":"#808080","浅灰":"#e6e5e2"})){
+ let b=document.createElement("button"); b.style.background=value;b.title=name+" "+value;b.setAttribute("aria-label",b.title);b.onclick=()=>pick(value);$("colors").append(b)
+}
+function pick(value){rgb=value.slice(1).match(/../g).map(v=>parseInt(v,16));render()}
+function swatch(id,title,x){
+ const el=$(id);el.style.background=hex(x);el.style.color=x.reduce((s,v,i)=>s+[.2126,.7152,.0722][i]*(v<.04045?v/12.92:((v+.055)/1.055)**2.4),0)>.18?"#151814":"white";
+ el.innerHTML='<b>'+title+'</b><div><strong>'+hex(x)+'</strong><span>RGB '+scale(x)+'</span></div>'
+}
+function render(){
+ const raw=factor(rgb),strength=+$("strength").value,d=sample(grid,raw,strength);
+ inputs.forEach((pair,i)=>pair.forEach(el=>{if(el.value!==String(rgb[i]))el.value=rgb[i]}));
+ $("picker").value=$("hex").textContent=hex(raw);$("strengthValue").textContent=strength+"%";
+ swatch("before","输入",raw);swatch("after","输出",d.result);
+ $("out16").textContent="16 位 RGB　"+scale(raw,65535)+"　→　"+scale(d.result,65535);
+ $("pos").textContent="网格坐标　"+d.pos.map(v=>v.toFixed(3)).join(" · ");
+ $("vertices").innerHTML=d.vertices.map((v,i)=>'<tr><td>'+(i+1)+'</td><td>'+v.point.join(' ')+'</td><td><i style="background:'+hex(v.color)+'"></i>'+scale(v.color)+'</td><td>'+(v.w*100).toFixed(2)+'%<span class="bar"><b style="width:'+(v.w*100)+'%"></b></span></td></tr>').join("");
+ $("sum").textContent="合计 "+(d.vertices.reduce((s,v)=>s+v.w,0)*100).toFixed(2)+"%";
+ $("calc").innerHTML="查表色　"+dec(d.base)+"<br>混合后　"+dec(d.result)+"<br>强度只改变混合结果，八个顶点和权重保持不变。";
+ const pt=([x,y,z])=>[73+x*100+65*z,138-y*98-29*z];
+ let svg="";
+ d.vertices.forEach((v,i)=>{for(let j of [1,2,4])if(!(j&i)){const [x,y]=pt(v.bits),[a,b]=pt(d.vertices[i+j].bits);svg+='<path d="M'+x+' '+y+' L'+a+' '+b+'" stroke="#929e90" stroke-width="1.5"/>'}});
+ d.vertices.forEach((v,i)=>{const [x,y]=pt(v.bits);svg+='<circle cx="'+x+'" cy="'+y+'" r="'+(7+7*v.w)+'" stroke="#525d50" fill="'+hex(v.color)+'"/><text x="'+(x+14)+'" y="'+(y+5)+'" font-size="13">'+(i+1)+'</text>'});
+ const [x,y]=pt(d.f);$("cube").innerHTML=svg+'<circle cx="'+x+'" cy="'+y+'" r="5" stroke="white" stroke-width="2" fill="#161c16"/>';
+}
+function change(){
+ const d=looks[+$("style").value],m=d.meta;grid=decode(d);$("caption").textContent=d.caption;
+ $("meta").textContent=m.mix?"黑白混合　R "+m.mix[0]+"%　G "+m.mix[1]+"%　B "+m.mix[2]+"%":"基础饱和度 "+m.saturation+"%　阴影偏色 ("+m.shadows+")　高光偏色 ("+m.highlights+")";
+ const a=[0,32,64,128,192,224,255],t=m.tone;
+ const s=a.slice(1).map((v,i)=>(t[i+1]-t[i])/(v-a[i])),g=t.map((_,i)=>i===0?s[0]:i===6?s[5]:2/(1/s[i-1]+1/s[i]));
+ const xy=(x,y)=>(x*400/255)+" "+(77-y*74/255);
+ let path="M"+xy(0,t[0]);for(let i=1;i<7;i++){const h=(a[i]-a[i-1])/3;path+=" C"+xy(a[i-1]+h,t[i-1]+h*g[i-1])+" "+xy(a[i]-h,t[i]-h*g[i])+" "+xy(a[i],t[i])}
+ $("curve").innerHTML='<path d="M0 77 L400 3" stroke="#a9b5a7" stroke-width="1.5" stroke-dasharray="4 4"/><path d="'+path+'" stroke="#28664d" fill="none" stroke-width="2.6"/>'+t.map((v,i)=>'<circle cx="'+a[i]*400/255+'" cy="'+(77-v*74/255)+'" r="3" fill="#28664d"/>').join("");
+ $("source").textContent="配方 "+d.key+"。明度输入 ["+a.join(", ")+"] 对应输出 ["+t.join(", ")+"]。"+(m.mix?"RGB 混合权重分别为 "+m.mix.join("%、")+"%。":"各色相中心对应的旋转角、饱和度增量和明度微调量为 "+Object.entries(m.sectors).map(([k,v])=>k+"° ("+v.join(", ")+")").join("、")+"。");
+ render()
+}
+$("picker").oninput=e=>pick(e.target.value);$("strength").oninput=render;$("style").onchange=change;
+$("reset").onclick=()=>{$("style").value=0;$("strength").value=100;rgb=[206,142,107];change()};change()
+</script>
+</html>

@@ -1,4 +1,27 @@
-# v0.3.0 验证记录
+# v0.4.0 验证记录
+
+以下是功能回归测试。覆盖率衡量多少个脸部像素得到了补光。检出数衡量找到了多少张脸。这些统计无法代替妆容的主观评价，也不能推算真实图库的总体准确率。
+
+### 人脸、光影和妆容
+
+- 在同一张公开样片上构造 31 组缩放、暗光、旋转和合成图，预期 37 张脸。v0.3.0 检出 22 张，本版检出 37 张。空白图、噪声图未检出人脸。该组测试平均检测时间从约 0.14 秒增加到 0.28 秒。
+- 另测 [7 张公开样片](THIRD_PARTY.md)共 8 张目标脸。原图两版均检出 8/8。RGB 码值缩至 6% 时，从 5/8 增至 8/8。缩图放入远景画布时，从 6/8 增至 7/8。剩余漏检的人脸高度约 23 像素。单独的极侧脸样片仍有姿态而无人脸。
+- 在 8 张脸的同一套关键点上比较补光 +70 的效果，以面部轮廓内至少一个通道改变 2/255 或更多为有效。平均覆盖率由 81.85% 提升至 99.13%，新版的范围为 96.01% 至 100%。人工挖掉一块分割标签的单张人像中，脸颊测试区从 0% 恢复至 100%。
+- 同一组 8 张脸在腮红 +100 下的单通道最大变化从 43/255 降至 19/255。新版在取样的眼睛、嘴唇和鼻部内部区域没有染色。遮挡、发际线、眼镜和强逆光仍需要人工检查。
+
+### 色表和桌面
+
+| 检查 | 结果 |
+| --- | --- |
+| 38 款新表 | 在公开样片上输出两两不同。每款中性灰阶至少保留 48,813 档绿色通道值，没有亮度倒退 |
+| 33³ 采样与连续配方 | 归一化误差均值为 0.000224，最大值为 0.006446。此项检查包含有限网格的近似误差 |
+| 同一张表的插值 | 比较 1,400,832 个通道值与独立双精度实现，最大绝对差 1 个 16 位色阶。另将全部 38 款导出为 .cube，与 FFmpeg 三线性渲染比对 1,867,776 个通道值，最大绝对差 1 个 16 位色阶。以上均不衡量与某台相机的相似程度 |
+| Linux | Ubuntu 24.04，darktable 5.6.2，Flatpak。17 个回归脚本通过。用隔离图库实测一键精修、H3D · CCD 和豆沙唇颊加面部补光，实际导回 3 张 PNG 和 2 张 TIFF，均为每通道 16 位，两个原图组的副本无错配 |
+| Windows x64 | [Windows 运行记录](https://github.com/TurboRadiator/darktable-guangyan/actions/runs/51865706624/job/160350827366)通过。独立 Python 3.12 环境中检查安装、模型、GTK 工作台、ICC、ExifTool、PNG 和 TIFF、非 ASCII 照片路径、配方复用与卸载。未测试 Windows 版 darktable 内的鼠标操作和完整导回 |
+| Apple 芯片 Mac | 两个平台各自完成 Conda 依赖解析和 19 款 wheel 哈希检查，另跑 5 组跨平台逻辑测试。macOS 的托管任务已提交，执行情况见[原生检查](https://github.com/TurboRadiator/darktable-guangyan/actions/workflows/desktop.yml)。尚未验证 Mac 上的 darktable 完整操作 |
+| 日志 | 检查写入失败时修图仍可继续、日志轮换、已知敏感字符串排除、工作进程与 Lua 关联 ID。另在 GTK 实际打开诊断窗口 |
+
+### 早期版本验证环境
 
 验证日期为 2026 年 12 月 19 日。测试机使用 Ubuntu 24.04 x86-64、Flathub darktable 5.6.2、Lua API 9.7、Python 3.14、MediaPipe 0.10.35 和 OpenCV 4.13。测试使用两张 [Google MediaPipe 公开样片](THIRD_PARTY.md) 和合成的空白图、渐变图、双人拼图。公开测试脚本无需私人照片。另在本地复制两张经授权的 Sony α7R 原始文件，使用隔离图库和独立配置进行实测。所有原片、显影结果和私有色表均未收录。
 
@@ -63,6 +86,13 @@ for test in tests/check_*.py; do
   flatpak run --unshare=network --command=python3 --env=OPENBLAS_NUM_THREADS=1 \
     org.darktable.Darktable -B -I -X utf8 "$PWD/$test" "$@" || exit 1
 done
+```
+
+还可运行独立色表检查和原生版的安装逻辑检查。
+
+```bash
+flatpak run --unshare=network --command=python3 org.darktable.Darktable -B -I -X utf8 "$PWD/tests/compare_luts_ffmpeg.py" "$PWD/samples"
+python3 -B native/test_native.py
 ```
 
 ## 数值测试
