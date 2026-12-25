@@ -18,7 +18,7 @@
 | 同一张表的插值 | 比较 1,400,832 个通道值与独立双精度实现，最大绝对差 1 个 16 位色阶。另将全部 38 款导出为 .cube，与 FFmpeg 三线性渲染比对 1,867,776 个通道值，最大绝对差 1 个 16 位色阶。以上均不衡量与某台相机的相似程度 |
 | Linux | Ubuntu 24.04，darktable 5.6.2，Flatpak。17 个回归脚本通过。用隔离图库实测一键精修、H3D · CCD 和豆沙唇颊加面部补光，实际导回 3 张 PNG 和 2 张 TIFF，均为每通道 16 位，两个原图组的副本无错配 |
 | Windows x64 | [Windows 运行记录](https://github.com/TurboRadiator/darktable-guangyan/actions/runs/51865706624/job/160350827366)通过。独立 Python 3.12 环境中检查安装、模型、GTK 工作台、ICC、ExifTool、PNG 和 TIFF、非 ASCII 照片路径、配方复用与卸载。未测试 Windows 版 darktable 内的鼠标操作和完整导回 |
-| Apple 芯片 Mac | 两个平台各自完成 Conda 依赖解析和 19 款 wheel 哈希检查，另跑 5 组跨平台逻辑测试。macOS 的托管任务已提交，执行情况见[原生检查](https://github.com/TurboRadiator/darktable-guangyan/actions/workflows/desktop.yml)。尚未验证 Mac 上的 darktable 完整操作 |
+| Apple 芯片 Mac | [macOS 26 运行记录](https://github.com/TurboRadiator/darktable-guangyan/actions/runs/51865706624/job/160350827692)通过。与 Windows 运行同一组原生测试，包括模型、GTK 预览、中文路径、ICC、EXIF 和 16 位 PNG、TIFF。两条记录使用的 4d26f9d 与 v0.4.0 的插件运行代码相同。Mac 版 darktable 内的鼠标操作和完整导回仍待实机验证 |
 | 日志 | 检查写入失败时修图仍可继续、日志轮换、已知敏感字符串排除、工作进程与 Lua 关联 ID。另在 GTK 实际打开诊断窗口 |
 
 ### 早期版本验证环境
