@@ -10,6 +10,9 @@ on:
       - 'sources.json'
       - 'tests/check_platform.py'
       - '.github/workflows/desktop.yml'
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -17,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15]
+        os: [windows-latest, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
