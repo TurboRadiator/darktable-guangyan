@@ -57,6 +57,25 @@ def check_jaw_editor(s):
     assert c.jaws["1"] == original
     s.undo()
     assert s.jaw_reset.get_sensitive()
+
+    def control(name):
+        for row in s.panel.get_children():
+            children = row.get_children() if isinstance(row, Gtk.Box) else [row]
+            for item in children:
+                if isinstance(item, Gtk.Button) and item.get_label().startswith(name):
+                    return item
+        raise AssertionError(name)
+
+    control("试用组合").clicked()
+    assert s.params["double_chin"] == 35 and s.params["chin_fat"] == 65
+    edits = s.params["jaw_points"]
+    control("完整预览").clicked()
+    assert s.jaw_full and not c.jaws and not s.jaw_focus.get_sensitive()
+    control("完整预览").clicked()
+    assert c.jaws == edits and s.jaw_focus.get_sensitive()
+    s.undo()
+    assert s.params["double_chin"] == 70 and not s.params.get("chin_fat")
+    assert s.params["jaw_points"] == edits
     s.jaw_reset.clicked()
     assert c.jaws["1"] == original and s.params["double_chin"] == 70
     s.jaw_toggle.clicked()

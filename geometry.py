@@ -26,6 +26,7 @@ GROUPS = {
         ("v_face", "V 脸"),
         ("jaw", "收下颌角"),
         ("+double_chin", "减双下巴"),
+        ("+chin_fat", "去除赘肉"),
         ("cheekbone", "收颧骨"),
         ("chin", "下巴长度"),
         ("forehead", "额头高度"),
@@ -99,6 +100,7 @@ _BODY_GROUPS = {"自动美体", "姿态优化"}
 BODY_KEYS = frozenset(k for g, items in GROUPS.items() if g in _BODY_GROUPS for k, *_ in items)
 FACE_KEYS = frozenset(k for g, items in GROUPS.items() if g not in _BODY_GROUPS for k, *_ in items)
 JAW_IDS = [172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397]
+JAW_KEYS = ("double_chin", "chin_fat")
 
 
 def automatic_jaw(face):
@@ -238,8 +240,8 @@ class _Flow:
         self.u += s * v
         self.v -= c * v
 
-    def under_chin(self, img, q, amount, edge):
-        """Compress the fold below the jaw without moving the lower face."""
+    def under_chin(self, img, q, amount, edge, volume=0):
+        """Compress a crease and/or the wider submental pad in one inverse warp."""
         tip = edge[JAW_IDS.index(152), 0]
         edge = edge[np.argsort(edge[:, 0])]
         across = self.x - tip
@@ -255,10 +257,12 @@ class _Flow:
         near, far = sorted((-original.min(), original.max()))
         if far < 0.085:
             return
-        amount *= _smooth((near / far - 0.30) / 0.50)
+        angle = _smooth((near / far - 0.30) / 0.50)
+        amount *= angle
         weight = _smooth((1 - np.abs(across) / span) / 0.55)
         # Keep the rise inside the chin even with a short chin or an open mouth.
         weight *= _smooth((self.y - q[17, 1] - 0.022) / 0.070)
+        volume_weight = weight * _smooth((0.36 - depth) / 0.215) * angle if volume else None
         weight *= _smooth((0.275 - depth) / 0.20) * amount
         # Ease out on cropped edges as well as clothing, hair and background.
         size = (self.w, self.h)
@@ -270,14 +274,19 @@ class _Flow:
             visible = skin[below]
             if not visible.size:
                 return
-            weight *= _smooth((float(visible.mean()) - 0.14) / 0.46)
+            visibility = _smooth((float(visible.mean()) - 0.14) / 0.46)
+            weight *= visibility
+            if volume:
+                volume_weight *= visibility
         else:
             skin = np.ones_like(weight, dtype=np.uint8)
         border = cv2.copyMakeBorder(skin, 1, 1, 1, 1, cv2.BORDER_CONSTANT)
         inside = cv2.distanceTransform(border, cv2.DIST_L2, 5)[1:-1, 1:-1]
         distance = (inside - 0.8) * min(self.mx, self.my) / self.scale
         weight *= _smooth(distance / 0.037)
-        if not np.any(weight):
+        if volume:
+            volume_weight *= _smooth(distance / 0.035)
+        if not np.any(weight) and not (volume and np.any(volume_weight)):
             return
 
         def blur(values, width):
@@ -294,7 +303,17 @@ class _Flow:
         # so the integrated warp cannot squeeze a shadow into a sharp edge.
         room = blur(weight * _smooth(distance / 0.096), 0.027)
         pull = free * _smooth((depth - 0.006) / 0.123) * _smooth(distance / 0.068)
-        self.v -= 0.071 * pull * room
+        crease = 0.071 * pull * room
+        if volume:
+            # Start with a rounded ramp, then carry skin from farther down
+            # the neck. Blend the two fields instead of stacking their steep
+            # gradients at the same edge. Neither control moves the jaw.
+            z = np.maximum(0, depth - 0.006)
+            rise = np.minimum(z, 0.016) ** 2 / 0.032 + np.maximum(z - 0.016, 0)
+            available = blur(volume_weight * _smooth(distance / 0.096), 0.027)
+            lift = 0.132 * np.tanh(rise * 6.4) * available * free * _smooth(distance / 0.074)
+            crease += volume * np.maximum(0, lift - 0.86 * crease)
+        self.v -= crease
 
         l, t, r, b = self.rect
         gray = cv2.cvtColor(
@@ -321,6 +340,31 @@ class _Flow:
         fold *= np.where(delta > 0, _smooth(safe / 0.054), 1.0)
         contrast = _smooth((0.82 - np.abs(delta)) / 0.35)
         self.light = np.clip(delta, -0.39, 0.30) * fold * _smooth((fine - 12) / 32) * contrast
+        if volume:
+            # Reconstruct the underlying illumination from the visible neck
+            # along the head axis. Exclude the bright pad itself and avoid
+            # transporting clothing, hair, or texture across the boundary.
+            support = skin * _smooth((depth - 0.057) / 0.050) * _smooth((0.22 - depth) / 0.065)
+            c, s = self.unit_x
+            y, x = np.indices(depth.shape, dtype="f")
+            step = np.maximum(0, 0.128 - depth) * self.scale
+            col, row = x - step * s / self.mx, y + step * c / self.my
+
+            def sample(values):
+                return cv2.remap(blur(values, 0.042), col, row, cv2.INTER_LINEAR)
+
+            reliability = sample(support)
+            below = sample(gray * support) / np.maximum(0.001, reliability)
+            reference = base + (below - base) * _smooth(reliability / 0.32)
+            contact = _smooth((jaw - reference) / 45) * _smooth((0.105 - depth) / 0.10)
+            target = reference * (1 - 0.24 * contact)
+            gain = (target - fine) / np.maximum(26, fine)
+            # Soften a bright roll close to the jaw, but avoid lightening
+            # the natural contact shadow as aggressively as its far side.
+            onset = _smooth(safe / np.where(gain > 0, np.float32(0.047), np.float32(0.011)))
+            mix = volume * volume_weight * onset * _smooth((0.20 - depth) / 0.09)
+            mix *= _smooth((fine - 10) / 24) * _smooth((1.1 - np.abs(gain)) / 0.45)
+            self.light += mix * (np.clip(gain, -0.53, 0.55) - self.light)
 
     def commit(self, img, protect_bg, chin_only=False):
         """Exponentiate the velocity and inverse-warp just the ROI in strips."""
@@ -437,7 +481,7 @@ def _face(img, f, a, parts, jaw_points=None):
     if not flow.valid:
         return
     q = flow.project(f)
-    if a["double_chin"]:
+    if any(a[k] for k in JAW_KEYS):
         # A manual contour changes only this boundary, never the pose, pivot
         # or other face edits. Do not repair concavity in a hand-placed line.
         if jaw_points is not None:
@@ -445,7 +489,7 @@ def _face(img, f, a, parts, jaw_points=None):
             if jaw_points.shape != (len(JAW_IDS), 2) or not np.isfinite(jaw_points).all():
                 jaw_points = None
         edge = automatic_jaw(f) if jaw_points is None else jaw_points
-        flow.under_chin(img, q, a["double_chin"], flow.project(edge))
+        flow.under_chin(img, q, a["double_chin"], flow.project(edge), a["chin_fat"])
     brush = flow.brush
     auto, plump, lift = a["auto_face"], a["plump"], a["lift"]
     angle = math.atan2(ex[1], ex[0])
@@ -551,7 +595,7 @@ def _face(img, f, a, parts, jaw_points=None):
     )
     brush(q[0], 0.16, 0.064, dy=-0.017 * a["upper_lip"])
     brush(q[17], 0.16, 0.064, dy=0.017 * a["lower_lip"])
-    chin_only = a["double_chin"] and not any(a[k] for k in FACE_KEYS if k != "double_chin")
+    chin_only = not any(a[k] for k in FACE_KEYS if k not in JAW_KEYS)
     flow.commit(img, a["protect_bg"], chin_only)
 
 

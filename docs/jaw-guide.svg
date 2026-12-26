@@ -2,7 +2,7 @@
      role="img" aria-labelledby="title description" xml:lang="zh-CN"
      font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif">
   <title id="title">光颜 · 手动校准下颌线</title>
-  <desc id="description">面部重塑中开启编辑下颌线，拖动下颌轮廓上的十三个锚点，预览减双下巴效果。图示强度为 70。</desc>
+  <desc id="description">在面部重塑中开启编辑下颌线，拖动轮廓上的十三个锚点预览效果。图中减双下巴设为 35，去除赘肉设为 65。</desc>
   <defs>
     <radialGradient id="studio" cx=".46" cy=".35" r=".72">
       <stop stop-color="#4a4341"/>
@@ -75,21 +75,30 @@
 
     <!-- Controls shown in edit mode. -->
     <g transform="translate(620 0)" fill="#f3f4f6">
-      <text y="64" font-size="27" font-weight="700">面部重塑</text>
-      <path d="M0 88 H338" stroke="#44464c"/>
-      <rect y="112" width="180" height="50" rx="9" fill="#304e4d" stroke="#8ee5d2" stroke-width="1.5"/>
-      <path d="M22 137 l6 6 12 -13" fill="none" stroke="#9eecd9" stroke-width="3"/>
-      <rect x="194" y="112" width="144" height="50" rx="9" fill="#30333c" stroke="#484b54"/>
+      <text y="46" font-size="27" font-weight="700">面部重塑</text>
+      <path d="M0 63 H338" stroke="#44464c"/>
+      <rect y="81" width="180" height="46" rx="9" fill="#304e4d" stroke="#8ee5d2" stroke-width="1.5"/>
+      <path d="M22 104 l6 6 12 -13" fill="none" stroke="#9eecd9" stroke-width="3"/>
+      <rect x="194" y="81" width="144" height="46" rx="9" fill="#30333c" stroke="#484b54"/>
       <g font-size="20" text-anchor="middle">
-        <text x="105" y="144" fill="#b7f4e7">编辑下颌线</text>
-        <text x="266" y="144">重置锚点</text>
+        <text x="105" y="111" fill="#b7f4e7">编辑下颌线</text>
+        <text x="266" y="111">重置锚点</text>
       </g>
-      <text y="215" font-size="21">减双下巴</text>
-      <text x="338" y="215" font-size="22" fill="#a5efde" text-anchor="end">70</text>
-      <path d="M0 242 H338" stroke="#505560" stroke-width="6"/>
-      <path d="M0 242 H236.6" stroke="#86dfcb" stroke-width="6"/>
-      <circle cx="236.6" cy="242" r="10" fill="#ccfff3"/>
-      <text y="300" font-size="18" fill="#b6bbc6">双击锚点可恢复该点的识别位置</text>
+      <g transform="translate(0 167)">
+        <text font-size="21">减双下巴</text>
+        <text x="338" font-size="22" fill="#a5efde" text-anchor="end">35</text>
+        <path d="M0 22 H338" stroke="#505560" stroke-width="6"/>
+        <path d="M0 22 H118.3" stroke="#86dfcb" stroke-width="6"/>
+        <circle cx="118.3" cy="22" r="10" fill="#ccfff3"/>
+      </g>
+      <g transform="translate(0 236)">
+        <text font-size="21">去除赘肉</text>
+        <text x="338" font-size="22" fill="#a5efde" text-anchor="end">65</text>
+        <path d="M0 22 H338" stroke="#505560" stroke-width="6"/>
+        <path d="M0 22 H219.7" stroke="#86dfcb" stroke-width="6"/>
+        <circle cx="219.7" cy="22" r="10" fill="#ccfff3"/>
+      </g>
+      <text y="309" font-size="18" fill="#b6bbc6">双击锚点可恢复该点的识别位置</text>
     </g>
   </g>
 </svg>

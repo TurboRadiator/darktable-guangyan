@@ -123,6 +123,7 @@ class Studio:
         self.color = [255, 228, 165]
         self.page = "一键预设"
         self.jaw_editing = False
+        self.jaw_full = False
         self.collection = None
         self.last_profile = None
         self.profile_thumbs = {}
@@ -379,6 +380,7 @@ class Studio:
         if name != self.page:
             refresh = self.jaw_editing or self.page == "局部画笔" or name == "局部画笔"
             self.jaw_editing = False
+            self.jaw_full = False
             self.canvas.set_jaws({}, None)
             self.page = name
             self.canvas.tool = 0
@@ -405,7 +407,7 @@ class Studio:
         self.params[key] = value
         if key == "target" and self.page == "面部重塑":
             self.refresh_jaws()
-        self.schedule(live=key == "double_chin" and self.jaw_editing)
+        self.schedule(live=key in geometry.JAW_KEYS and self.jaw_editing)
 
     def push(self):
         self.history = (self.history + [deepcopy(self.params)])[-45:]
@@ -757,6 +759,7 @@ class Studio:
 
     def toggle_jaws(self, widget):
         self.jaw_editing = widget.get_active()
+        self.jaw_full = False
         if self.jaw_editing:
             # Drop the old (possibly rotated or cropped) frame before hit testing.
             self.canvas.photo = self.canvas.source
@@ -764,9 +767,20 @@ class Studio:
         self.scroller.get_vadjustment().set_value(0)
         self.schedule()
 
+    def toggle_jaw_preview(self, widget):
+        self.jaw_full = widget.get_active()
+        if not self.jaw_full:
+            self.canvas.photo = self.canvas.source
+        self.refresh_jaws()
+        self.schedule()
+
     def refresh_jaws(self):
         lines = E.jaw_lines(self.a, self.params)
-        self.canvas.set_jaws(lines if self.jaw_editing else {}, self.drag_jaw)
+        show = self.jaw_editing and not self.jaw_full
+        self.canvas.set_jaws(lines if show else {}, self.drag_jaw)
+        if self.jaw_editing:
+            self.jaw_focus.set_sensitive(show)
+            self.jaw_hide.set_sensitive(show)
         self.jaw_reset.set_sensitive(any(k in self.params.get("jaw_points", {}) for k in lines))
 
     def reset_jaws(self):
@@ -820,26 +834,44 @@ class Studio:
         row.pack_start(self.jaw_toggle, True, True, 0)
         row.add(self.jaw_reset)
         self.panel.add(row)
-        self.refresh_jaws()
-        args = next(a for a in GROUPS[self.page] if a[0] == "double_chin")
-        level = self.slider(*args)
+        levels = {
+            args[0]: self.slider(*args)
+            for args in GROUPS[self.page]
+            if args[0] in geometry.JAW_KEYS
+        }
         if self.jaw_editing:
             row = box()
-            row.add(button("定位下颌", self.canvas.focus_jaws))
-            hold = Gtk.Button(label="按住隐藏锚点")
-            hold.connect("pressed", lambda *_: self.canvas.set_jaws({}, None))
-            hold.connect("released", lambda *_: self.refresh_jaws())
-            row.pack_start(hold, True, True, 0)
-            row.add(button("设为 70", lambda: level.set_value(70)))
+            self.jaw_focus = button("定位下颌", self.canvas.focus_jaws)
+            row.add(self.jaw_focus)
+            self.jaw_hide = Gtk.Button(label="按住隐藏锚点")
+            self.jaw_hide.connect("pressed", lambda *_: self.canvas.set_jaws({}, None))
+            self.jaw_hide.connect("released", lambda *_: self.refresh_jaws())
+            row.pack_start(self.jaw_hide, True, True, 0)
             self.panel.add(row)
-            self.panel.add(label("贴合下颌边缘", "section"))
-            self.note("滚轮放大，拖动圆点贴合下颌与颈部的交界。中央金点是下巴尖。双击可还原单点。")
-            self.note("强度为 0 时只调整位置。哪侧收紧过多，就把那侧的点稍往颈部移。")
-            self.panel.add(label("单项预览", "section"))
-            self.note("这里只预览减双下巴。按 Esc 或再次点「编辑下颌线」查看完整效果。保存时应用全部调节。")
+            row = box()
+            quick = button("减双下巴 70", lambda: levels["double_chin"].set_value(70))
+            quick.set_tooltip_text("只将减双下巴设为 70，保留去除赘肉和其他调节")
+            row.pack_start(quick, True, True, 0)
+            pair = button(
+                "试用组合",
+                lambda: self.replace({**self.params, "double_chin": 35, "chin_fat": 65}),
+            )
+            pair.set_tooltip_text("减双下巴 35 · 去除赘肉 65")
+            row.pack_start(pair, True, True, 0)
+            self.panel.add(row)
+            preview = Gtk.CheckButton(label="完整预览 · 叠加其他调节并隐藏锚点")
+            preview.set_active(self.jaw_full)
+            preview.connect("toggled", self.toggle_jaw_preview)
+            self.panel.add(preview)
+            self.note("默认只看下颌两项。勾选后可边调强度边看完整效果，取消勾选继续拖动锚点。")
+            self.panel.add(label("沿下颌边缘微调", "section"))
+            self.note("金点对准下巴尖，双击还原单点。哪侧收紧过多，就把那侧的点稍往颈部移。")
+            self.note("「试用组合」将减双下巴设为 35、去除赘肉设为 65。按 Esc 完成，保存时应用全部调节。")
             self.panel.add(button("完成编辑 · 查看完整效果", lambda: self.jaw_toggle.set_active(False)))
         else:
+            self.note("减双下巴淡化紧贴下颌的褶皱。去除赘肉收紧下方较宽的隆起，两项共用下颌线。")
             self.panel.add(Gtk.Separator())
+        self.refresh_jaws()
 
     def build(self):
         for w in self.panel.get_children():
@@ -977,7 +1009,7 @@ class Studio:
         for k, options in CHOICES.get(name, {}).items():
             self.panel.add(combo(options, p.get(k, 0), lambda idx, key=k: self.set(key, idx)))
         for args in GROUPS[name]:
-            if args[0] != "double_chin":
+            if args[0] not in geometry.JAW_KEYS:
                 self.slider(*args)
         if name == "滤镜":
             if not hasattr(self, "thumbs"):
@@ -1029,10 +1061,10 @@ class Studio:
             return False
         self.pending = False
         self.running = True
-        if self.jaw_editing:
+        if self.jaw_editing and not self.jaw_full:
             # Edit in detector coordinates. Keep the final recipe untouched
             # even if it includes other warps, rotation, or a full collage.
-            keys = ("target", "double_chin", "jaw_points")
+            keys = ("target", *geometry.JAW_KEYS, "jaw_points")
             p = deepcopy({k: self.params[k] for k in keys if k in self.params})
         else:
             p = deepcopy(self.params)
@@ -1071,7 +1103,8 @@ class Studio:
                 self.canvas.update(result)
                 self.commit.set_sensitive(not self.pending)
                 self.status.set_text(
-                    "减双下巴  ·  单项预览" if self.jaw_editing
+                    "完整预览  ·  已叠加全部调节" if self.jaw_full
+                    else "下颌预览  ·  仅显示下颌两项" if self.jaw_editing
                     else "分屏 · 拖动分隔线" if self.canvas.compare
                     else "本地预览  ·  保存时按原图重算"
                 )

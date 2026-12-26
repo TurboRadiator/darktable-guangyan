@@ -16,22 +16,28 @@ Guangyan brings offline portrait editing and batch processing to darktable. The 
 
 ## 下颌线微调
 
-**v0.5.3** 支持在照片上拖动 13 个下颌锚点。遇到歪头、单侧遮挡，或一侧收得过多时，可以只修正那一段。新版也放缓了下颌到颈部的过渡，减轻高强度下的硬边。
+**v0.5.4** 新增「去除赘肉」和「完整预览」。下颌两项可以独立使用，共用照片上的 13 个锚点。
 
-![下颌线编辑示意图。拖动任一锚点微调轮廓，双击恢复单点](docs/jaw-guide.svg)
+| 看到了什么 | 先调哪一项 |
+| --- | --- |
+| 下颌下方有一道细折痕或亮带 | **减双下巴**，压缩靠近下颌的褶皱，让明暗过渡更柔和。 |
+| 折痕变淡了，下巴下面还有一圈隆起 | **去除赘肉**，收紧更宽的颏下区域，参考周围可见的颈部皮肤调整光影。默认值为 0。 |
+| 两种情况都有 | 点「试用组合」，从 **减双下巴 35、去除赘肉 65** 开始微调。其他调节保持原值。 |
 
-1. **找到下颌。** 打开工作台，在「面部重塑」顶部点「编辑下颌线」→「定位下颌」。合影可以先从右上角选定一个人。
-2. **贴合轮廓。** 点「设为 70」开始预览。让中间的金点对准下巴尖，沿第一道下颌边缘排好两侧的点。拖动时画面会更新。强度为 0 时可以先校准位置。
-3. **检查效果。** 用「按住隐藏锚点」临时隐藏辅助线，按住空格看原图。某一侧收紧过多，就将那侧相邻的两个点稍往颈部移。若仍有褶皱，检查保护线是否画到了第二道褶皱上。
-4. **回到整张照片。** 点「完成编辑」或按 `Esc`，再检查其他塑形、调色和构图叠加后的效果。点「保存副本」按原尺寸重算。导出的照片不含辅助线和圆点。
+![拖动下颌线上的锚点，分别设置减双下巴和去除赘肉的强度](docs/jaw-guide.svg)
+
+1. **找到下颌。** 打开工作台，点「面部重塑」→「编辑下颌线」→「定位下颌」。合影可以先从右上角选定一个人。
+2. **贴合轮廓。** 让中央金点对准下巴尖，沿下颌与颈部的交界排好两侧的点。某一侧收紧过多时，把那一侧的相邻两点稍往颈部移。
+3. **检查局部。** 拖动锚点和滑杆时，画面会连续更新。用「按住隐藏锚点」检查边缘，按住空格看原图。
+4. **检查全图。** 勾选「完整预览」后，磨皮、瘦脸、调色和构图一起显示，两项强度仍可调。取消勾选可继续拖动锚点。点「完成编辑」或按 `Esc` 返回面部重塑。保存时会应用全部调节，照片不含辅助线和圆点。
 
 | 想做的调整 | 操作 |
 | --- | --- |
 | 还原一个点 | 双击该点。一次拖动只需撤销一次，`Ctrl+Z` 撤销，`Ctrl+Y` 重做。 |
-| 还原整条线 | 点「重置锚点」恢复当前所选人物的自动轮廓，保留强度。 |
-| 只改下颌，不动其他设置 | 在编辑面板点「设为 70」。选用「一键预设」中的「下颌清晰」会替换原来整套效果参数。 |
+| 还原整条线 | 点「重置锚点」恢复当前所选人物的自动轮廓，保留两项强度。 |
+| 只改褶皱强度 | 点「减双下巴 70」保留去除赘肉和其他设置。选用「一键预设」中的「下颌清晰」会替换原来整套效果参数。 |
 
-> 编辑时只预览「减双下巴」，以便在裁剪和形变前校准位置。保存时会应用全部调节。手动锚点只在当前照片的本次编辑中有效，配方和批量处理不会把坐标带到别的照片上。
+> 编辑锚点时默认只预览下颌两项，以便在裁剪和形变前校准位置。手动锚点只在当前照片的本次编辑中有效。保存配方与批量处理只沿用强度，下一张重新识别下颌线。
 
 ## 安装
 
@@ -188,7 +194,7 @@ python3 install.py --verify
 | 安装器提示 Python 版本或架构不符 | 运行 `flatpak run --command=python3 org.darktable.Darktable --version` 查看沙箱内的版本。当前依赖锁定为 Python 3.14 和 x86-64。 |
 | 找不到光颜面板 | 确认打开的是 Flatpak 版 darktable，Lua 已启用，插件所在磁盘已挂载且沙箱能读取目录。运行 `python3 install.py --verify`，再完整重启 darktable。 |
 | 提示「收到旧版 8 位输入」 | 完全退出 darktable 并重新启动，加载新版 Lua 面板。只关闭工作台不会重载面板。 |
-| 找不到锚点或拖动后没看到变化 | 确认在「面部重塑」中开启「编辑下颌线」，点「定位下颌」，将强度调到 0 以上。头发和衣领通常会受到保护，过度侧脸或遮挡时效果会减弱或跳过。 |
+| 找不到锚点或拖动后没看到变化 | 在「面部重塑」中开启「编辑下颌线」，取消勾选「完整预览」，点「定位下颌」。至少一项强度要大于 0。头发和衣领通常会受到保护，过度侧脸或遮挡时效果会减弱或跳过。 |
 | 脸部滑杆没有效果 | 查看工作台顶部检测到的人脸数量。如果为 0，可换一张人脸更大、遮挡更少的照片，或使用局部画笔。 |
 | 副本保存或导入失败 | 先检查原片目录是否允许 Flatpak 写入。若提示「副本已保存，自动导入失败」，请从原目录手动导入已有副本，避免重复导出。 |
 
@@ -226,7 +232,9 @@ python3 install.py --verify
 
 ### Fine-tune the jawline
 
-Open **面部重塑 → 编辑下颌线**. Choose **定位下颌** to zoom in and **设为 70** to try the effect. Drag the 13 points along the jaw, keeping the center point at the chin tip. Double-click to reset one point or use **重置锚点** to reset the selected faces. Hold **按住隐藏锚点** to hide the guide. The editor isolates this effect while you adjust the points. Press `Esc` to see the full composition before saving.
+Open **面部重塑 → 编辑下颌线**. Choose **定位下颌** to zoom in. Drag the 13 points along the jaw, keeping the center point at the chin tip. Double-click to reset one point or use **重置锚点** to reset the selected faces.
+
+**减双下巴** targets the narrow crease. **去除赘肉** reduces broader fullness under the chin. Click **试用组合** to start at 35 and 65. Hold **按住隐藏锚点** to hide the guide. Check **完整预览** to see all edits together while adjusting both sliders. Uncheck it to move the anchors again. Press `Esc` to finish.
 
 ### Batch editing and calibration
 

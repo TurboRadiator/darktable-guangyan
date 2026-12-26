@@ -1,4 +1,4 @@
-"""Test double-chin compression and background locking on portrait.jpg.
+"""Test both under-jaw controls and background locking on portrait.jpg.
 
 Pass the samples directory or --synthetic for the photo-free geometry tests.
 """
@@ -24,6 +24,7 @@ from vision import Analysis, Detector
 
 
 JAW = [172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397]
+MODES = (dict(double_chin=100), dict(chin_fat=100), dict(double_chin=100, chin_fat=100))
 
 
 def changed(a, b):
@@ -60,23 +61,27 @@ def measure_fold(angle, occluded=False):
     ramp = np.full((*dx.shape, 3), 30000, dtype=np.uint16)
     ramp[..., 0] = np.clip(30000 + dy * 65000, 0, 65535)
     ramp[..., 2] = np.clip(30000 + dx * 65000, 0, 65535)
-    neck = (depth > 0) & (depth < 0.20) & (abs(dx) < 0.29)
-    axis = np.arange(-12, 45, dtype="f") / scale
+    neck = (depth > 0) & (depth < 0.29) & (abs(dx) < 0.29)
+    axis = np.arange(-12, 78, dtype="f") / scale
     tracks = np.float32([-0.08, 0, 0.08])
     jaw = np.interp(tracks, u, face[JAW, 1]).astype("f")
     local = np.stack(np.broadcast_arrays(tracks[:, None], jaw[:, None] + axis), axis=-1)
     xy = center + (local * scale) @ axes
-    widths = []
     max_drift = 0.0
-    for level in (0, 25, 50, 75, 100):
-        frame = geometry.apply(ramp, [landmarks], [], dict(double_chin=level, _parts=mask))
+
+    def custom(points=None, **options):
+        params = dict(_parts=mask, _jaws=[points], **options)
+        return geometry.apply(ramp, [landmarks], [], params)
+
+    def profile(frame, options):
+        nonlocal max_drift
         assert frame.dtype == np.uint16
         altered = changed(frame, ramp)
-        assert not altered[above_jaw].any(), (angle, level, "jaw or lower face moved")
-        assert not altered[exterior].any(), (angle, level, "hair, background or collar moved")
+        assert not altered[above_jaw].any(), (angle, options, "jaw or lower face moved")
+        assert not altered[exterior].any(), (angle, options, "hair, background or collar moved")
         x_source = (frame[..., 2][neck] / frame[..., 1][neck] - 1) * 30000 / 65000
         drift_px = np.max(abs(x_source - dx[neck])) * scale
-        assert drift_px < 0.20, (angle, level, "lateral drift", drift_px)
+        assert drift_px < 0.20, (angle, options, "lateral drift", drift_px)
         max_drift = max(max_drift, drift_px)
         line = cv.remap(frame, xy, None, cv.INTER_LINEAR).astype("f")
         moved = (line[..., 0] / line[..., 1] - 1) * 30000 / 65000 - jaw[:, None]
@@ -84,20 +89,35 @@ def measure_fold(angle, occluded=False):
         assert step.min() > 0, "Folded or reversed warp"
         # A steep rise previously sampled about five source pixels per output
         # pixel and left a knife edge, even though no landmark had moved.
-        assert step.max() < 2.7, (angle, level, "abrupt compression", step.max())
-        widths.append([np.interp(0.08, positions, axis) for positions in moved])
-    widths = np.array(widths)
+        assert step.max() < 2.7, (angle, options, "abrupt compression", step.max())
+        # Track the original fold and a deeper patch of the upper neck.
+        return np.array([np.interp([0.08, 0.19], positions, axis) for positions in moved])
+
+    legacy = []
+    for level in (0, 25, 50, 75, 100):
+        frame = custom(double_chin=level)
+        assert np.array_equal(frame, custom(double_chin=level, chin_fat=0))
+        legacy.append(profile(frame, {"double_chin": level}))
+    widths = np.array(legacy)[:, :, 0]
     assert np.all(np.diff(widths[:, 1]) < 0), widths
+    # The broad control must do more than rename the original slider. Its
+    # effect should be measurable at depth even without any fold reduction.
+    defaults = [frame, custom(**MODES[1]), custom(**MODES[2])]
+    half = profile(custom(chin_fat=50), {"chin_fat": 50})
+    broad = profile(defaults[1], MODES[1])
+    combined = profile(defaults[2], MODES[2])
+    assert broad[1, 1] < half[1, 1] < legacy[0][1, 1], (broad, half)
+    assert broad[1, 1] < legacy[-1][1, 1] - 0.005, (broad, legacy[-1])
+    assert combined[1, 1] < broad[1, 1] and combined[1, 0] < broad[1, 0]
     if not occluded:
         assert np.all(np.abs(widths[:, 0] - widths[:, 2]) < 0.003), widths
         assert np.all(widths[-1] < 0.85 * widths[0]), widths
+        assert np.isclose(widths[-1, 1], 0.0505, atol=0.003), "Legacy fold strength changed"
+        assert np.all(broad[:, 1] < 0.18), broad
+        for sample in (broad, combined):
+            assert np.allclose(sample[0], sample[2], atol=0.003), sample
         auto = geometry.automatic_jaw(landmarks)
         assert np.allclose(auto, landmarks[JAW])
-
-        def custom(points, **options):
-            params = dict(_parts=mask, _jaws=[points], **options)
-            return geometry.apply(ramp, [landmarks], [], params)
-
         assert np.array_equal(frame, custom(auto, double_chin=100))
         assert np.array_equal(frame, custom(auto[:-1], double_chin=100))
         for i, shift in ((5, -0.07), (6, 0.07), (7, -0.07)):
@@ -105,13 +125,14 @@ def measure_fold(angle, occluded=False):
             # shield more skin. The exact polyline must be honored either way.
             manual = auto.copy()
             manual[i] += axes[1] * (shift * scale)
-            adjusted = custom(manual, double_chin=100)
             contour = face[JAW, 1].copy()
             contour[i] += shift
             new_lock = dy <= np.interp(dx, u, contour)
-            assert not changed(adjusted, ramp)[new_lock | exterior].any()
-            assert changed(adjusted, frame)[new_lock != above_jaw].any()
-            assert np.array_equal(custom(manual, double_chin=0), ramp)
+            for opts, default in zip(MODES, defaults):
+                adjusted = custom(manual, **opts)
+                assert not changed(adjusted, ramp)[new_lock | exterior].any(), (i, opts)
+                assert changed(adjusted, default)[new_lock != above_jaw].any(), (i, opts)
+            assert np.array_equal(custom(manual, double_chin=0, chin_fat=0), ramp)
         assert np.array_equal(custom(manual, chin=45), custom(None, chin=45))
         assert np.array_equal(geometry.automatic_jaw(landmarks), auto)
     else:
@@ -131,16 +152,27 @@ def measure_fold(angle, occluded=False):
     # Uniform skin must not acquire a painted stripe. A covered neck must
     # not cause movement of the visible face above it.
     flat = np.full_like(ramp, 30000)
-    even = geometry.apply(flat, [landmarks], [], dict(double_chin=100, _parts=mask))
-    assert np.array_equal(even, flat)
     scarf = np.where(dy > -0.07, 4, mask).astype("u1")
-    covered = geometry.apply(ramp, [landmarks], [], dict(double_chin=100, _parts=scarf))
-    assert np.array_equal(covered, ramp)
+    for opts in MODES:
+        even = geometry.apply(flat, [landmarks], [], dict(_parts=mask, **opts))
+        assert np.array_equal(even, flat), opts
+        covered = geometry.apply(ramp, [landmarks], [], dict(_parts=scarf, **opts))
+        assert np.array_equal(covered, ramp), opts
+    # A bright ridge against neutral skin should lose contrast, even after
+    # searching across the full neck for its displaced peak.
+    ridge = (9000 * np.exp(-((depth - 0.065) / 0.019) ** 2)).astype("u2")
+    lit = flat + ridge[..., None]
+    center_neck = neck & (np.abs(dx) < 0.04)
+    for opts in MODES[1:]:
+        repaired = geometry.apply(lit, [landmarks], [], dict(_parts=mask, **opts))
+        assert repaired[..., 1][center_neck].max() < 37000, opts
+        assert np.array_equal(repaired[above_jaw | exterior], lit[above_jaw | exterior])
     print(
         f"Jaw at {angle} degrees, occluded={occluded}, max lateral error {max_drift:.3f}px, "
-        f"central fold: {widths[:, 1].round(4)}"
+        f"central fold: {widths[:, 1].round(4)}, broad: {broad[1].round(4)}, "
+        f"combined: {combined[1].round(4)}"
     )
-    return widths
+    return np.vstack((widths, broad[:, 1], combined[:, 1]))
 
 
 def check_selection():
@@ -160,28 +192,31 @@ def check_selection():
     extreme = engine.move_anchor(faces[1], size, line, 5, [2, -2])
     assert line[4][0] < extreme[0] < line[6][0] and 0 <= extreme[1] <= 1
     line[5] = engine.move_anchor(faces[1], size, line, 5, line[5] + np.float32([0, -0.035]))
-    params = dict(double_chin=90, jaw_points={"2": line})
     for scale in (1, 2):
         y, x = np.indices((300 * scale, 480 * scale))
         ramp = np.dstack((x * 52, y * 96, y * 70 + 5000)).astype("u2")
-        auto = engine.render(ramp, analysis, dict(double_chin=90))
-        manual = engine.render(ramp, analysis, params)
-        delta = changed(auto, manual)
-        assert delta.any() and not delta[:, :240 * scale].any()
-        assert np.array_equal(
-            engine.render(ramp, analysis, dict(params, target=1)),
-            engine.render(ramp, analysis, dict(double_chin=90, target=1)),
-        )
-        for target in (-1, 2):
-            single = engine.render(ramp, analysis, dict(params, target=target))
-            assert np.array_equal(single[:, 240 * scale:], manual[:, 240 * scale:])
-            assert np.array_equal(single[:, :240 * scale], ramp[:, :240 * scale])
+        for opts in MODES:
+            params = dict(opts, jaw_points={"2": line})
+            auto = engine.render(ramp, analysis, opts)
+            manual = engine.render(ramp, analysis, params)
+            delta = changed(auto, manual)
+            assert delta.any() and not delta[:, :240 * scale].any(), (opts, scale)
+            assert np.array_equal(
+                engine.render(ramp, analysis, dict(params, target=1)),
+                engine.render(ramp, analysis, dict(opts, target=1)),
+            )
+            for target in (-1, 2):
+                single = engine.render(ramp, analysis, dict(params, target=target))
+                assert np.array_equal(single[:, 240 * scale:], manual[:, 240 * scale:])
+                assert np.array_equal(single[:, :240 * scale], ramp[:, :240 * scale])
     assert engine.jaw_lines(analysis, {})["2"] != line
     print("Manual contours stayed with their faces at both resolutions.")
 
 
 def main(samples):
     cv.setNumThreads(3)
+    controls = {key: (lo, hi, default) for key, _, lo, hi, default in geometry.GROUPS["面部重塑"]}
+    assert controls["chin_fat"] == (0, 100, 0)
     check_selection()
     front = measure_fold(0)
     for angle in (-20, 20):
@@ -201,7 +236,7 @@ def main(samples):
     def edit(frame=img, **params):
         return geometry.apply(frame, faces, poses, dict(_parts=mask, **params))
 
-    assert np.array_equal(img, edit(head_size=0, double_chin=0))
+    assert np.array_equal(img, edit(head_size=0, double_chin=0, chin_fat=0))
     protected = edit(head_size=80)
     unlocked = edit(head_size=80, protect_bg=False)
     assert np.array_equal(protected, edit(head_size=80, protect_bg=True))
@@ -236,7 +271,9 @@ def main(samples):
     mouth = int(faces[0][17, 1])
     face = np.zeros_like(mask)
     cv.fillConvexPoly(face, cv.convexHull(np.rint(faces[0][JAW]).astype("i")), 1)
-    for delta in (contour, changed(img, edit(double_chin=100))):
+    for opts in (dict(double_chin=75), *MODES):
+        delta = changed(img, edit(**opts))
+        assert delta.any(), opts
         assert not delta[face > 0].any(), "Jaw arc or chin tip was reshaped"
         assert not delta[:mouth].any()
         assert not delta[~np.isin(mask, [2, 3])].any()

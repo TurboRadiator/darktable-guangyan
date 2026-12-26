@@ -233,7 +233,7 @@ def render(rgb, analysis, settings):
     faces, poses, p["_parts"] = analysis.for_image(rgb, target)
     edits = p.pop("jaw_points", None)
     p.pop("_jaws", None)
-    if isinstance(edits, dict) and edits and p.get("double_chin"):
+    if isinstance(edits, dict) and edits and any(p.get(k) for k in geometry.JAW_KEYS):
         size = np.float32(rgb.shape[1::-1])
         p["_jaws"] = []
         for i in analysis.face_indices(target):
