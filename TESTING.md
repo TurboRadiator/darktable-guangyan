@@ -1,3 +1,16 @@
+# v0.5.0 验证记录
+
+[输入端和三类色表的证据边界](CALIBRATION.md) · [原片和机型矩阵](tools/inputdata/README.md) · [光谱模型](tools/filmdata/README.md) · [同拍实验](tools/cameradata/README.md) · [X2D II 双向转换](tools/cameradata/ATTRIBUTION.md)
+
+| 项目 | 验证范围与结果 |
+|---|---|
+| Linux 实际导回 | 在隔离的 darktable 5.6.2 Flatpak 图库中选中 EOS 5D 初代 CR2、Z5 NEF、α7R V ARW。用四点取样保存 5D 色卡，选含灰阶与光谱 Portra 400。3 张副本全部导回，Z5、α7R V 跳过附加校正，逐张分组正确。16 位 PNG 保持 sRGB ICC，拍摄时间、曝光时间、光圈、焦距、ISO、镜头、厂商、机型八项与原片相符。三份原片摘要不变 |
+| 插件回归 | Linux 运行 18 个测试脚本。含 4 张本机研究表和 7 张个人表时有 92 个不同输出。另在干净的公开源码中离线安装和校验，81 款公开表均产生不同输出。两者均检查了 8、16 位与 35% 强度的色表往返。新增 33 款按满强度逐一导出 .cube，回读与插件内表逐节点相同 |
+| 数值 | 以 Sharma 的 [34 对检验值](https://hajim.rochester.edu/ece/sites/gsharma/ciede2000/)检查 ΔE00，最大绝对误差小于 0.00005。四套输入校正分别遍历 65,536 档灰阶。仅色度逐值保持中性轴，含灰阶无反向变化且通道间差异至多一档。实机导回后另行改进了近灰插值，重测数值、面板取样与渲染 |
+| 桌面 | [Windows x64](https://github.com/TurboRadiator/darktable-guangyan/actions/runs/51870720575/job/160367024642) 与 [macOS 26 Apple Silicon](https://github.com/TurboRadiator/darktable-guangyan/actions/runs/51870720575/job/160367024331) 在提交 c03b748 上通过原生依赖、工作进程、校色、GTK 工作台和 16 位预览测试。该提交与本版运行代码一致。两平台完整 darktable 导回仍待实机验证 |
+
+输入测试使用公共样片。单幅色卡上留出色块、相机留出整图、光谱模型随机输入三者的目标不同。结果不能推断跨品牌同景颜色一致，也不能替代实拍胶片对照。
+
 # v0.4.0 验证记录
 
 以下是功能回归测试。覆盖率衡量多少个脸部像素得到了补光。检出数衡量找到了多少张脸。这些统计无法代替妆容的主观评价，也不能推算真实图库的总体准确率。

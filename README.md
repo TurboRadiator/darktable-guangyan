@@ -1,12 +1,12 @@
 # 光颜 · Guangyan for darktable
 
-**v0.4.0 · Linux Flatpak · Windows x64 · macOS Apple Silicon · [GPL-3.0-or-later](LICENSE)**
+**v0.5.0 · Linux Flatpak · Windows x64 · macOS Apple Silicon · [GPL-3.0-or-later](LICENSE)**
 
 光颜是 darktable 的本地人像精修插件。先在暗房调好曝光和白平衡，再打开光颜处理肤质、脸型、体态和色彩。保存时，光颜把全尺寸副本写到原片旁边。darktable 会自动导入副本，将它与原片分组，并沿用原片的星级。原片保持不变。
 
 Guangyan adds offline portrait retouching and batch editing to darktable. It saves a new 16-bit PNG by default. The editor uses Simplified Chinese. [English quick start](#english-quick-start)
 
-[安装](#安装) · [第一张照片](#第一张照片) · [批量处理](#批量处理) · [导出与隐私](#导出与隐私) · [常见问题](#常见问题) · [全部控件](CONTROLS.md) · [测试记录](TESTING.md)
+[安装](#安装) · [第一张照片](#第一张照片) · [批量处理](#批量处理) · [机型标定与色表来源](CALIBRATION.md) · [导出与隐私](#导出与隐私) · [常见问题](#常见问题) · [全部控件](CONTROLS.md) · [测试记录](TESTING.md)
 
 ## 安装
 
@@ -82,11 +82,13 @@ python3 install.py --verify
 
 工作台左侧打开「胶片与相机」，在右侧下拉框切换系列。点缩略图预览，用「模拟强度」混合原图与效果。一次可使用一种内置风格或外部色表，也可以再叠加普通滤镜。若只想调色，请先点「全部重置」。
 
-公开版包含 48 款模拟。新加入的 38 款包括哈苏 H 系列 CCD、X1D、X2D，理光 GR、富士数码、柯达彩色、富士胶片，以及黑白和电影胶片。前版的 10 款风格和可选本机色表继续可用。新配方采用原创参数，未经厂商认证或真机实拍标定。参见[色表来源、参数与试色计算](LUTS.md)。
+公开版含 81 款模拟。新加入 27 款胶片光谱模型、4 款开源富士 LUT，以及 2 款哈苏 X2D II 机内 JPEG 与 Phocus 默认 SDR 的实测互转表。旧版 48 款创意效果仍可使用。[来源、适用条件与测试误差](CALIBRATION.md) · [旧版配方](LUTS.md)
+
+多机身混用时，可先在「输入标定」中选择按机型校色。插件默认关闭附加校正。内置四款机型的实验性色卡数据，也支持从自己的 RAW 照片取样 24 色卡。同步保存按每张照片的厂商和型号匹配。找不到色卡时保留 darktable 显影结果，仍可使用后续模拟。只有光照、曝光和显影都与色卡一致时才建议选「含灰阶」。
 
 要在不同软件间复用配色，可以用「导入 .cube」和「导出 .cube」交换 3D LUT（三维颜色查找表）。请选择适用于非线性 sRGB 正片的色表，白点 D65，输入范围 0 至 1。光颜支持 2 至 256 阶三线性插值。用于 Log、负片反相或带一维预处理曲线的色表需要先转换。
 
-导出只包含当前模拟和强度。例如把「日光 200」设为 40% 后导出，再导入时强度会设为 100%，因为色表已经包含这 40% 的效果。其他滤镜、美颜、画笔和构图不会写入 `.cube`。
+导出只包含当前模拟和强度。例如把「日光 200」设为 40% 后导出，再导入时强度会设为 100%，因为色表已经包含这 40% 的效果。输入标定可在自己的面板单独导出。其他滤镜、美颜、画笔和构图不会写入 `.cube`。
 
 ## 导出与隐私
 
@@ -195,5 +197,7 @@ python3 install.py --verify
 4. Click **保存副本** to save an sRGB copy beside the original. The folder must be writable. The copy is grouped with the original in darktable. Keep the RAW file for future development.
 
 For a batch, select several images in Lighttable and click **同步保存** after editing the first. Face positions are detected separately in each image. Brush strokes apply only to the first image.
+
+Optional **输入标定** applies a camera-specific correction after darktable renders the RAW and before a look is applied. It defaults to off. Save a 24-patch chart for your model or inspect the four experimental camera records. Images with no matching record skip correction. See [measurements and limitations](CALIBRATION.md) before choosing a lookup table.
 
 To remove the startup entry, run `python3 install.py --uninstall` in the checkout and restart darktable. This keeps your photos, downloaded dependencies and personal preset.
