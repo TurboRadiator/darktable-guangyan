@@ -31,6 +31,51 @@ def changed(a, b):
     return np.any(a != b, axis=2)
 
 
+def check_asymmetric_light(landmarks, mask, dx, depth, shade_values):
+    """Distinguish a second lit fold from a single natural chin shadow."""
+    # Distances measured in face widths along the local neck axis. A narrow
+    # peak at 2.2% has dark skin on either side. The opposite side has only
+    # a broad contact shadow, with its lowest point near 6% below the jaw.
+    lit = np.interp(
+        depth, [-0.08, -0.02, 0.011, 0.022, 0.035, 0.125, 0.24], [155, 126, 48, 95, 50, 77, 89]
+    )
+    shade = np.interp(depth, [-0.08, -0.01, 0.064, 0.14, 0.24], shade_values)
+    band = (depth > 0) & (depth < 0.14) & (abs(dx) > 0.11) & (abs(dx) < 0.18)
+    locked = (depth <= 0) | ~np.isin(mask, [2, 3])
+    bins = 250  # roughly one pixel per bin on this synthetic face
+
+    def profile(image, region):
+        gray = cv.cvtColor(image, cv.COLOR_RGB2GRAY)[region] / 257
+        indices = np.int32(depth[region] * bins)
+        return np.bincount(indices, gray) / np.bincount(indices)
+
+    def prominence(line):
+        # Search for a displaced peak too. Merely moving the roll closer to
+        # the jaw should not count as having removed the second highlight.
+        return max(line[i] - max(line[:i].min(), line[i + 1 : 16].min()) for i in range(2, 12))
+
+    for side in (-1, 1):
+        blend = 0.5 + 0.5 * np.tanh(side * dx / 0.045)
+        light = shade + (lit - shade) * blend + 0.7 * np.sin(823 * side * dx + 211 * depth)
+        rgb = np.rint(light[..., None] * np.float32([1.37, 0.88, 0.66]) * 257).astype("u2")
+        bright, dark = band & (side * dx > 0), band & (side * dx < 0)
+        peak = prominence(profile(rgb, bright))
+        shadow = profile(rgb, dark)
+        assert peak > 30 and prominence(shadow) < 1
+        for opts in (*MODES, dict(double_chin=35, chin_fat=65)):
+            out = geometry.apply(rgb, [landmarks], [], dict(_parts=mask, **opts))
+            assert np.array_equal(out[locked], rgb[locked]), (side, opts)
+            remaining = prominence(profile(out, bright))
+            after = profile(out, dark)
+            # Remove at least three quarters of the peak, but keep the
+            # natural shadow's center within 2% of the original face width.
+            shift = abs(after.argmin() - shadow.argmin()) / bins
+            error = np.mean(abs(after - shadow))
+            assert remaining < peak / 4, (side, opts, "visible ridge", remaining, peak)
+            assert shift < 0.02, (side, opts, "shadow displaced", shift)
+            assert error < np.ptp(shadow) / 5, (side, opts, "shadow flattened", error)
+
+
 def measure_fold(angle, occluded=False):
     """Track the original jaw arc and neck positions in a tilted face frame."""
     rad = np.deg2rad(angle)
@@ -110,6 +155,8 @@ def measure_fold(angle, occluded=False):
     assert broad[1, 1] < legacy[-1][1, 1] - 0.005, (broad, legacy[-1])
     assert combined[1, 1] < broad[1, 1] and combined[1, 0] < broad[1, 0]
     if not occluded:
+        for shade_values in ([80, 68, 43, 68, 77], [155, 110, 43, 68, 77]):
+            check_asymmetric_light(landmarks, mask, dx, depth, shade_values)
         assert np.all(np.abs(widths[:, 0] - widths[:, 2]) < 0.003), widths
         assert np.all(widths[-1] < 0.85 * widths[0]), widths
         assert np.isclose(widths[-1, 1], 0.0505, atol=0.003), "Legacy fold strength changed"

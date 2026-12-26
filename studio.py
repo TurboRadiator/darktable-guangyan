@@ -869,7 +869,7 @@ class Studio:
             self.note("「试用组合」将减双下巴设为 35、去除赘肉设为 65。按 Esc 完成，保存时应用全部调节。")
             self.panel.add(button("完成编辑 · 查看完整效果", lambda: self.jaw_toggle.set_active(False)))
         else:
-            self.note("减双下巴淡化紧贴下颌的褶皱。去除赘肉收紧下方较宽的隆起，两项共用下颌线。")
+            self.note("减双下巴淡化褶皱，去除赘肉收紧较宽的隆起。两项都会沿下颌分段减弱亮边、保留自然阴影。")
             self.panel.add(Gtk.Separator())
         self.refresh_jaws()
 

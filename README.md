@@ -16,12 +16,13 @@ Guangyan brings offline portrait editing and batch processing to darktable. The 
 
 ## 下颌线微调
 
-**v0.5.4** 新增「去除赘肉」和「完整预览」。下颌两项可以独立使用，共用照片上的 13 个锚点。
+**v0.5.5 · 侧光下的下颌线**　「减双下巴」和「去除赘肉」现在沿 13 个锚点分段判断明暗。出现第二道亮边的地方会参考下方肤色淡化亮边，只有自然阴影的地方会减轻提亮和收紧。镜像照片同样适用。
 
 | 看到了什么 | 先调哪一项 |
 | --- | --- |
 | 下颌下方有一道细折痕或亮带 | **减双下巴**，压缩靠近下颌的褶皱，让明暗过渡更柔和。 |
 | 折痕变淡了，下巴下面还有一圈隆起 | **去除赘肉**，收紧更宽的颏下区域，参考周围可见的颈部皮肤调整光影。默认值为 0。 |
+| 一侧有亮边，另一侧像被削平 | **先用自动锚点**，用「按住隐藏锚点」检查阴影过渡。如果亮边落在保护线靠脸一侧，把附近的点稍往脸侧移，刚好让亮边落在线下。 |
 | 两种情况都有 | 点「试用组合」，从 **减双下巴 35、去除赘肉 65** 开始微调。其他调节保持原值。 |
 
 ![拖动下颌线上的锚点，分别设置减双下巴和去除赘肉的强度](docs/jaw-guide.svg)
@@ -234,7 +235,7 @@ python3 install.py --verify
 
 Open **面部重塑 → 编辑下颌线**. Choose **定位下颌** to zoom in. Drag the 13 points along the jaw, keeping the center point at the chin tip. Double-click to reset one point or use **重置锚点** to reset the selected faces.
 
-**减双下巴** targets the narrow crease. **去除赘肉** reduces broader fullness under the chin. Click **试用组合** to start at 35 and 65. Hold **按住隐藏锚点** to hide the guide. Check **完整预览** to see all edits together while adjusting both sliders. Uncheck it to move the anchors again. Press `Esc` to finish.
+**减双下巴** targets the narrow crease. **去除赘肉** reduces broader fullness under the chin. Both adapt to local lighting along the jaw, reducing a second highlight while preserving broad natural shadows. Click **试用组合** to start at 35 and 65. Hold **按住隐藏锚点** to hide the guide. Check **完整预览** to see all edits together while adjusting both sliders. Uncheck it to move the anchors again. Press `Esc` to finish.
 
 ### Batch editing and calibration
 

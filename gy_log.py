@@ -15,7 +15,7 @@ import time
 import traceback
 import uuid
 
-VERSION = "0.5.4"
+VERSION = "0.5.5"
 ENABLED = False
 LIMIT = 512 * 1024
 BASE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "darktable"
