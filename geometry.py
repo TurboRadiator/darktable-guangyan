@@ -206,7 +206,7 @@ class _Flow:
         self.v -= c * v
 
     def under_chin(self, img, q, amount):
-        """Tighten the lower jaw and compress the fold into a single shadow."""
+        """Compress the fold below the jaw without moving the lower face."""
         if not amount:
             return
         edge = q[[172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397]]
@@ -215,7 +215,23 @@ class _Flow:
         left, right = q[152, 0] - edge[0, 0], edge[-1, 0] - q[152, 0]
         if min(left, right) < 0.085:
             return
-        depth = self.y - np.interp(self.x, edge[:, 0], edge[:, 1]).astype("f")
+        # Use the lower envelope of the observed arc. An individual point
+        # detected too high must not cut a notch into the protected region.
+        # Preserve the measured shape on each side.
+        arc = []
+        for point in edge:
+            while len(arc) >= 2:
+                ax, ay = arc[-1] - arc[-2]
+                bx, by = point - arc[-1]
+                if ax * by < ay * bx:
+                    break
+                arc.pop()
+            arc.append(point)
+        arc = np.asarray(arc)
+        # Extend the safety margin locally where a noisy anchor was skipped.
+        boundary = np.interp(edge[:, 0], arc[:, 0], arc[:, 1])
+        boundary += np.clip(boundary - edge[:, 1], 0, 0.016)
+        depth = self.y - np.interp(self.x, edge[:, 0], boundary).astype("f")
         span = np.where(across < 0, left, right)
         # Less of the neck is visible in three-quarter views. Avoid tugging
         # on a foreshortened silhouette where it meets the background.
@@ -248,15 +264,16 @@ class _Flow:
             sigma = max(0.65, width * self.scale / self.mx)
             return cv2.GaussianBlur(values, (0, 0), sigma)
 
-        # The visible jaw edge often lies above the mesh. Start on its facial
-        # side, lift the fold more than the tip, then ease out on the neck.
-        # Smooth the velocity before reapplying the lip and silhouette limits.
-        lift = weight * _smooth((depth + 0.048) / 0.117) * _smooth(distance / 0.145)
-        feather = _smooth(distance / 0.073)
-        feather *= _smooth((self.y - q[17, 1] - 0.016) / 0.06)
-        pull = blur(lift, 0.037) * feather
-        self.u -= 0.07 * across * pull
-        self.v -= 0.103 * pull
+        # Lock the tip and both sides, allowing for rounding and the support
+        # of bilinear interpolation when the field is enlarged.
+        margin = max(0.002, 1.0 / self.scale)
+        free = _smooth((cv2.erode(depth, np.ones((3, 3), "uint8")) - margin) / 0.011)
+        # Blur the availability of neck skin, never the final displacement.
+        # The falloff must reach zero at the same anatomical boundary on
+        # both sides even when one side is occluded. No sideways pull.
+        room = blur(weight * _smooth(distance / 0.128), 0.029)
+        pull = free * _smooth((depth - 0.007) / 0.068) * _smooth(distance / 0.069)
+        self.v -= 0.098 * pull * room
 
         l, t, r, b = self.rect
         gray = cv2.cvtColor(
@@ -275,7 +292,7 @@ class _Flow:
         base = local_mean(0.062, neck)
         jaw = local_mean(0.05, skin * _smooth((-depth - 0.012) / 0.045))
         fine = local_mean(0.0040, skin)
-        fold = weight * _smooth((depth + 0.012) / 0.017) * _smooth((0.173 - depth) / 0.074)
+        fold = free * weight * _smooth((0.173 - depth) / 0.074)
         shade = 0.12 * _smooth((jaw - base) / 45) * _smooth((0.090 - depth) / 0.080)
         delta = (base * (1 - shade) - fine) / np.maximum(30, fine)
         contrast = _smooth((0.65 - np.abs(delta)) / 0.35)

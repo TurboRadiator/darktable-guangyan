@@ -25,7 +25,7 @@ NATURAL = dict(
 )
 PRESETS = {
     "自然精修": NATURAL,
-    "下颌清晰": dict(double_chin=48, jaw_lift=16, slim=9),
+    "下颌清晰": dict(double_chin=70),
     "原生肌理": dict(
         smooth=15, even_skin=15, texture=11, matte=20, blemish=25, de_red=14, wrinkle=12
     ),

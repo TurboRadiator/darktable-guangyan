@@ -22,12 +22,15 @@ import geometry
 from vision import Detector
 
 
+JAW = [172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397]
+
+
 def changed(a, b):
     return np.any(a != b, axis=2)
 
 
-def measure_fold(angle):
-    """Track positions in a local jaw frame, independently of any illumination gain."""
+def measure_fold(angle, occluded=False):
+    """Track the original jaw arc and neck positions in a tilted face frame."""
     rad = np.deg2rad(angle)
     axes = np.float32([[np.cos(rad), np.sin(rad)], [-np.sin(rad), np.cos(rad)]])
     center, scale = np.float32([220, 315]), 256
@@ -35,33 +38,62 @@ def measure_fold(angle):
     face[[10, 17, 234, 454, 33, 263]] = [
         [0, -1.23], [0, -0.19], [-0.5, -0.6], [0.5, -0.6], [-0.25, -0.68], [0.25, -0.68]
     ]
-    edge = [172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397]
-    u = np.linspace(-0.4, 0.4, len(edge))
-    face[edge] = np.column_stack([u, -1.3 * u * u])
+    u = np.linspace(-0.4, 0.4, len(JAW))
+    face[JAW] = np.column_stack([u, -1.3 * u * u])
     landmarks = center + (face * scale) @ axes
     y, x = np.indices((490, 490), dtype="f")
     dx, dy = np.moveaxis((np.stack((x, y), axis=-1) - center) @ axes.T / scale, -1, 0)
-    mask = np.where(dy <= 0.25, np.where(dy > 0, 2, 3), 4).astype("u1")
+    depth = dy - np.interp(dx, u, face[JAW, 1])
+    mask = np.where(dy <= 0.25, np.where(depth > 0, 2, 3), 4).astype("u1")
     mask[abs(dx) > 0.35] = 1
     mask[abs(dx) > 0.40] = 0
-    fixed = (dy < -0.17) | ~np.isin(mask, [2, 3])
-    # R/G records source position. Relighting alone cannot pass this test.
+    if occluded:
+        # A lock of hair partly conceals one side and the skin segmentation
+        # places the neck a few pixels too high. Keep the whole jaw anchored.
+        mask[(depth > -0.02) & (mask == 3)] = 2
+        mask[(dx < -0.13 + 0.25 * dy) & (dx > -0.35) & (dy > -0.15)] = 1
+    exterior = ~np.isin(mask, [2, 3])
+    above_jaw = depth <= 0
+    # R/G and B/G record vertical and lateral source coordinates. Ratios
+    # cancel illumination gain, so changing brightness alone cannot pass.
     ramp = np.full((*dx.shape, 3), 30000, dtype=np.uint16)
     ramp[..., 0] = np.clip(30000 + dy * 65000, 0, 65535)
-    axis = np.arange(-32, 53, dtype="f") / scale
-    xy = (center + np.outer(axis * scale, axes[1]))[None]
+    ramp[..., 2] = np.clip(30000 + dx * 65000, 0, 65535)
+    neck = (depth > 0) & (depth < 0.20) & (abs(dx) < 0.29)
+    axis = np.arange(-12, 45, dtype="f") / scale
+    tracks = np.float32([-0.08, 0, 0.08])
+    jaw = np.interp(tracks, u, face[JAW, 1]).astype("f")
+    local = np.stack(np.broadcast_arrays(tracks[:, None], jaw[:, None] + axis), axis=-1)
+    xy = center + (local * scale) @ axes
     widths = []
+    max_drift = 0.0
     for level in (0, 25, 50, 75, 100):
         frame = geometry.apply(ramp, [landmarks], [], dict(double_chin=level, _parts=mask))
-        assert frame.dtype == np.uint16 and np.array_equal(frame[fixed], ramp[fixed])
-        line = cv.remap(frame, xy, None, cv.INTER_LINEAR)[0].astype("f")
-        moved = (line[:, 0] / line[:, 1] - 1) * 30000 / 65000
-        assert np.all(np.diff(moved) > 0), "Folded or reversed warp"
-        top, tip, bottom = np.interp([-0.022, 0, 0.052], moved, axis)
-        widths.append(bottom - top)
-    assert np.all(np.diff(widths) < 0)
-    assert 0.35 < widths[-1] / widths[0] < 0.70
-    assert 0.01 < -tip < 0.045 and top < -0.03, "Must reach just above the mesh"
+        assert frame.dtype == np.uint16
+        altered = changed(frame, ramp)
+        assert not altered[above_jaw].any(), (angle, level, "jaw or lower face moved")
+        assert not altered[exterior].any(), (angle, level, "hair, background or collar moved")
+        x_source = (frame[..., 2][neck] / frame[..., 1][neck] - 1) * 30000 / 65000
+        drift_px = np.max(abs(x_source - dx[neck])) * scale
+        assert drift_px < 0.20, (angle, level, "lateral drift", drift_px)
+        max_drift = max(max_drift, drift_px)
+        line = cv.remap(frame, xy, None, cv.INTER_LINEAR).astype("f")
+        moved = (line[..., 0] / line[..., 1] - 1) * 30000 / 65000 - jaw[:, None]
+        assert np.all(np.diff(moved, axis=1) > 0), "Folded or reversed warp"
+        widths.append([np.interp(0.08, positions, axis) for positions in moved])
+    widths = np.array(widths)
+    assert np.all(np.diff(widths[:, 1]) < 0), widths
+    if not occluded:
+        assert np.all(np.abs(widths[:, 0] - widths[:, 2]) < 0.003), widths
+        assert np.all(widths[-1] < 0.85 * widths[0]), widths
+    else:
+        assert widths[-1, 1] < 0.95 * widths[0, 1], widths
+        # One inward detection error must not notch the original jaw.
+        misplaced = landmarks.copy()
+        misplaced[377] -= axes[1] * (0.04 * scale)
+        err = geometry.apply(ramp, [misplaced], [], dict(double_chin=100, _parts=mask))
+        assert np.array_equal(err[above_jaw], ramp[above_jaw])
+        assert np.any(err[neck] != ramp[neck])
     # Uniform skin must not acquire a painted stripe. A covered neck must
     # not cause movement of the visible face above it.
     flat = np.full_like(ramp, 30000)
@@ -70,7 +102,10 @@ def measure_fold(angle):
     scarf = np.where(dy > -0.07, 4, mask).astype("u1")
     covered = geometry.apply(ramp, [landmarks], [], dict(double_chin=100, _parts=scarf))
     assert np.array_equal(covered, ramp)
-    print(f"Jaw at {angle} degrees, fold widths (face units): {np.round(widths, 4)}")
+    print(
+        f"Jaw at {angle} degrees, occluded={occluded}, max lateral error {max_drift:.3f}px, "
+        f"central fold: {widths[:, 1].round(4)}"
+    )
     return widths
 
 
@@ -79,6 +114,7 @@ def main(samples):
     front = measure_fold(0)
     for angle in (-20, 20):
         assert np.allclose(measure_fold(angle), front, atol=0.003)
+        measure_fold(angle, occluded=True)
     if samples is None:
         return
     img = cv.cvtColor(cv.imread(str(samples / "portrait.jpg")), cv.COLOR_BGR2RGB)
@@ -116,15 +152,22 @@ def main(samples):
     print(f"Edge extension: {uncovered} vacated pixels filled from the solid backdrop")
 
     reduced = edit(double_chin=75)
+    from engine import PRESETS
+
+    preset = PRESETS["下颌清晰"]
+    assert np.array_equal(edit(**preset), edit(double_chin=preset["double_chin"]))
     contour = changed(img, reduced)
     assert contour.any() and not np.any(contour & outside)
     assert not np.array_equal(reduced, edit(chin=-75))
     assert not np.array_equal(reduced, edit(jaw_lift=75))
     x, y = np.rint(faces[0][152]).astype(int)
     mouth = int(faces[0][17, 1])
-    assert not contour[:mouth].any()
-    assert contour[y - 1 : y + 1, x - 1 : x + 2].any()
-    assert not contour[~np.isin(mask, [2, 3])].any()
+    face = np.zeros_like(mask)
+    cv.fillConvexPoly(face, cv.convexHull(np.rint(faces[0][JAW]).astype("i")), 1)
+    for delta in (contour, changed(img, edit(double_chin=100))):
+        assert not delta[face > 0].any(), "Jaw arc or chin tip was reshaped"
+        assert not delta[:mouth].any()
+        assert not delta[~np.isin(mask, [2, 3])].any()
     # The upper neck should sample from farther down. The collar must not move.
     ramp = np.empty_like(img)
     ramp[:] = np.clip(np.arange(len(img))[:, None, None] - y + 120, 0, 255)
