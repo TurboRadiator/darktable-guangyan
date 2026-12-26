@@ -27,3 +27,4 @@ __pycache__/
 *.npy
 *.cube
 /looks-output/
+/tools/*/generated/

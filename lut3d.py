@@ -196,7 +196,7 @@ def load_cube(path):
     return _checked(t)[0]
 
 
-def save_cube(path, table, title="Guangyan"):
+def save_cube(path, table, title="Guangyan", comments=()):
     """Atomically save a normalized-domain .cube, replacing only regular files.
 
     Confirm overwrites in the calling UI. Invalid input and incomplete writes
@@ -228,6 +228,10 @@ def save_cube(path, table, title="Guangyan"):
     try:
         with stream:
             stream.write("# Guangyan | sRGB D65, nonlinear input and output\n")
+            for line in comments:
+                if not line.isprintable() or len(line) > 1024:
+                    raise ValueError("无效的色表说明")
+                stream.write("# " + line + "\n")
             stream.write(f'TITLE "{title}"\nLUT_3D_SIZE {n}\n')
             stream.write("DOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n")
             for plane in t.swapaxes(0, 2):

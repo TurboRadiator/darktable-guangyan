@@ -37,6 +37,7 @@ def main(job, source, mode, count):
     from vision import Detector, scaled
     from engine import render, save_copy, write_json, NATURAL
     from rgbio import read_with_profile
+    import calibration
     from export_copy import MetadataWarning
     import numpy as np
 
@@ -52,12 +53,13 @@ def main(job, source, mode, count):
         gy_log.event("analysis", faces=len(a.faces), poses=len(a.poses), depth=rgb.itemsize * 8)
     finally:
         d.close()
+    camera = calibration.identify(source) if mode != "quick" else ""
     if mode == "edit":
         from studio import edit
 
         prefs = gy_log.BASE / "guangyan.json"
         with gy_log.stage("editor"):
-            p = edit(scaled(rgb, 1550), a, count, prefs)
+            p = edit(scaled(rgb, 1550), a, count, prefs, camera, rgb)
         if p is None:
             gy_log.event("editor", "cancel")
             return
@@ -71,6 +73,13 @@ def main(job, source, mode, count):
         # Coordinates of local brush corrections apply only to the reference frame.
         write_json(job / "params.json", {k: v for k, v in p.items() if k != "strokes"})
     settings = p.pop("_export", {})
+    # Profile contents must never be copied from the first file of a batch.
+    p.pop("_input_fit", None)
+    if p.get("input_mode", "off") != "off":
+        fit, _ = calibration.resolve(camera, gy_log.BASE)
+        p["_input_fit"] = fit
+        active = calibration.allowed(fit, p["input_mode"])
+        gy_log.event("input_calibration", "applied" if active else "skipped", mode=p["input_mode"])
     with gy_log.stage(
         "render",
         lut="external" if p.get("cube_path") else "builtin" if p.get("profile") else "none",

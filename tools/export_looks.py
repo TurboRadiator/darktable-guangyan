@@ -33,7 +33,7 @@ def build(dest):
                 dict(
                     key=key,
                     name=name,
-                    group=group,
+                    group=group.removeprefix("创意 · "),
                     caption=recipe.caption,
                     meta=recipe._asdict(),
                     table=base64.b64encode(grid.tobytes()).decode("ascii"),

@@ -4,6 +4,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 import numpy as np
+import re
+import hashlib
+import json
+import gy_log
 import lut3d
 
 LOCAL = Path(__file__).resolve().parent / "local_profiles"
@@ -185,22 +189,71 @@ _RECIPES = {key: look for series in _SERIES.values() for key, look in series.ite
 NEW_KEYS = tuple(_RECIPES)
 
 
+DATA = Path(__file__).resolve().parent / "color_data"
+
+
+@lru_cache(maxsize=1)
+def data_profiles():
+    catalog = {}
+    for folder, private in ((DATA, False), (LOCAL / "paired", True)):
+        path = folder / "index.json"
+        if private and not path.is_file():
+            continue
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+            for key, row in rows.items():
+                if not re.fullmatch(
+                    r"(cam_[a-z0-9_]+)" if private else r"(film|sg|hncs)_[a-z0-9_]+", key
+                ):
+                    raise ValueError("无效的色表名称")
+                if not all(
+                    isinstance(row[k], str) for k in ("name", "group", "description", "sha256")
+                ):
+                    raise ValueError("无效的色表信息")
+                catalog[key] = {**row, "folder": folder}
+        except (OSError, KeyError, TypeError, ValueError, AttributeError) as err:
+            gy_log.event("lut_index", "invalid", exc=err)
+            if not private:
+                raise ValueError("内置色表索引损坏，请重新解压光颜") from err
+    return catalog
+
+
+def _read_grid(key):
+    item = data_profiles()[key]
+    path = item["folder"] / (key + ".rgb16")
+    if path.stat().st_size != 33**3 * 6:
+        raise ValueError("色表尺寸错误")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != item["sha256"]:
+        raise ValueError("色表校验失败，请重新安装")
+    return np.frombuffer(raw, dtype="<u2").reshape(33, 33, 33, 3).astype("f") / 65535
+
+
 def description(key):
     """A short caption for the profile picker and the selected look."""
+    if key in data_profiles():
+        return data_profiles()[key]["description"]
     if key in _RECIPES:
-        return _RECIPES[key].caption
+        return "旧版创意配色 · " + _RECIPES[key].caption
     if key in LOCAL_NAMES:
         return "本机色表 · sRGB 65 阶"
     return "原创模拟 · sRGB 33 阶" if key in CAMERA or key in FILM else ""
 
 
 def collections():
+    groups = {}
+    for key, item in data_profiles().items():
+        groups.setdefault(item["group"], {})[key] = item["name"]
     camera, film = {}, {}
     for key, name in LOCAL_NAMES.items():
         if (LOCAL / (key + ".npy")).is_file():
             (film if key.startswith("film") else camera)[key] = name
     return {
-        **{name: {k: v.name for k, v in group.items()} for name, group in _SERIES.items()},
+        **groups,
+        **{
+            "创意 · " + name: {k: v.name for k, v in group.items()}
+            for name, group in _SERIES.items()
+        },
         "相机与扫描": {**camera, **CAMERA},
         "胶片模拟": {**film, **FILM},
     }
@@ -343,6 +396,10 @@ def _bake(rgb, look):
 
 @lru_cache(maxsize=12)
 def builtin(key):
+    if key in data_profiles():
+        return _read_grid(key)
+    if key.startswith("cam_"):
+        raise ValueError("缺少本机同拍色表，请重新选择模拟")
     if key in LOCAL_NAMES:
         path = LOCAL / (key + ".npy")
         if not path.is_file():
@@ -399,4 +456,26 @@ def export(path, p):
     t = p.get("lut_strength", 100) / 100
     if t != 1:
         data = data * t + lut3d.grid(len(data)) * (1 - t)
-    lut3d.save_cube(path, data, title="Guangyan sRGB D65")
+    key = p.get("profile") or ""
+    notes = []
+    if not p.get("cube_path") and key in data_profiles():
+        entry = data_profiles()[key]
+        notes = [key + " | strength " + str(t * 100) + "%"]
+        if key.startswith("hncs_"):
+            notes.extend(
+                [
+                    "X2D II adapted from measurements (c) Thomas Hammoudi, CC BY 4.0",
+                    "https://creativecommons.org/licenses/by/4.0/",
+                    "Changed: sRGB gamut selection, fitted 3D lookup, strength blend.",
+                ]
+            )
+        elif key.startswith("sg_"):
+            notes.append("S. Guyader / FilmSim CC0-1.0, resampled from 8-bit HaldCLUT")
+        elif key.startswith("film_"):
+            notes.append(
+                "Spectral Film LUT 0.20.1 (c) 2026 Jan Lohse, MIT. Simulated film process."
+            )
+        else:
+            notes.append("Local camera pair fit for personal testing only.")
+        notes.append(entry["source"])
+    lut3d.save_cube(path, data, title="Guangyan sRGB D65", comments=notes)

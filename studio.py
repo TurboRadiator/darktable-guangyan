@@ -8,6 +8,7 @@ import gy_log
 from canvas import Gtk, Gdk, GLib, Canvas, pixbuf
 import engine as E
 import profiles
+import calibration
 from engine import skin, filters, geometry, layout, collage
 from vision import scaled
 
@@ -15,6 +16,7 @@ GROUPS = {
     "一键预设": [],
     **skin.GROUPS,
     **geometry.GROUPS,
+    "输入标定": [],
     "胶片与相机": [("lut_strength", "模拟强度", 0, 100, 100)],
     "滤镜": [("strength", "滤镜强度", 0, 100, 80)],
     **filters.GROUPS,
@@ -26,7 +28,7 @@ CHOICES = {**layout.CHOICES, **collage.CHOICES}
 DEFAULTS = {k: d for rows in GROUPS.values() for k, _, _, _, d in rows}
 assert len(DEFAULTS) == sum(map(len, GROUPS.values()))
 NAV = [
-    ("快速开始", ["一键预设", "胶片与相机", "滤镜", "局部画笔"]),
+    ("快速开始", ["一键预设", "输入标定", "胶片与相机", "滤镜", "局部画笔"]),
     ("人像精修", skin.GROUPS),
     ("塑形与体态", geometry.GROUPS),
     ("色彩与光影", filters.GROUPS),
@@ -99,7 +101,11 @@ def scroll(container):
 
 
 class Studio:
-    def __init__(self, rgb, analysis, count, prefs):
+    def __init__(self, rgb, analysis, count, prefs, camera="", full=None):
+        self.camera = camera
+        self.full = rgb if full is None else full
+        self.fit, self.fit_source = calibration.resolve(camera, prefs.parent)
+        self.thumb_mode = None
         self.rgb, self.a, self.prefs, self.count = rgb, analysis, prefs, count
         self.result = None
         self.params = dict(E.NATURAL) if analysis.faces else {}
@@ -430,6 +436,7 @@ class Studio:
         keys.update(
             {
                 "一键预设": list(self.params),
+                "输入标定": ["input_mode"],
                 "滤镜": ["look"],
                 "胶片与相机": ["profile", "cube_path"],
                 "面部重塑": ["protect_bg"],
@@ -453,7 +460,17 @@ class Studio:
             k: v
             for k, v in self.params.items()
             if k
-            not in ("target", "strokes", "sticker", "background", "caption", "tiles", "cube_path")
+            not in (
+                "input_mode",
+                "_input_fit",
+                "target",
+                "strokes",
+                "sticker",
+                "background",
+                "caption",
+                "tiles",
+                "cube_path",
+            )
         }
         if style.get("backdrop") == 5:
             style.pop("backdrop")
@@ -470,7 +487,10 @@ class Studio:
             self.status.set_text("请先保存个人配方")
 
     def apply_style(self, p):
-        preserve = {k: v for k, v in self.params.items() if k in ("target", "strokes")}
+        p = {k: v for k, v in p.items() if k not in ("input_mode", "_input_fit")}
+        preserve = {
+            k: v for k, v in self.params.items() if k in ("target", "strokes", "input_mode")
+        }
         self.replace({**p, **preserve})
 
     def pick(self, key):
@@ -507,7 +527,7 @@ class Studio:
             update["profile"] = key
         self.replace(update)
 
-    def cube_dialog(self, save=False):
+    def cube_dialog(self, save=False, input_only=False):
         action = Gtk.FileChooserAction.SAVE if save else Gtk.FileChooserAction.OPEN
         dlg = Gtk.FileChooserDialog(
             title="导出 sRGB 3D LUT" if save else "导入 sRGB 3D LUT",
@@ -524,7 +544,8 @@ class Studio:
         filetype.add_pattern("*.Cube")
         dlg.add_filter(filetype)
         if save:
-            dlg.set_current_name("Guangyan-" + (self.params.get("profile") or "sRGB") + ".cube")
+            key = "input-" + self.params["input_mode"] if input_only else self.params.get("profile")
+            dlg.set_current_name("Guangyan-" + (key or "sRGB") + ".cube")
             dlg.set_do_overwrite_confirmation(True)
         filename = dlg.get_filename() if dlg.run() == Gtk.ResponseType.OK else None
         dlg.destroy()
@@ -538,7 +559,13 @@ class Studio:
                     path = Path(filename + ".cube")
                     if path.exists():
                         raise ValueError("同名 .cube 已存在，请选择新名称")
-                profiles.export(path, self.params)
+                if input_only:
+                    import lut3d
+
+                    data = calibration.table(self.fit, self.params["input_mode"])
+                    lut3d.save_cube(path, data, title="Guangyan input sRGB D65")
+                else:
+                    profiles.export(path, self.params)
                 self.status.set_text("已导出 " + path.name)
             else:
                 profiles.table({"cube_path": filename})
@@ -548,10 +575,67 @@ class Studio:
             self.status.set_text(str(e))
             self.status.set_tooltip_text(str(e))
 
+    def calibrate(self):
+        from chart_dialog import ChartDialog
+
+        record = ChartDialog(self.window, self.rgb, self.full, self.camera).run()
+        if record:
+            try:
+                E.write_json(
+                    calibration.profile_path(self.prefs.parent, self.camera),
+                    {**record, "camera": self.camera},
+                )
+                self.fit, self.fit_source = calibration.resolve(self.camera, self.prefs.parent)
+                self.profile_thumbs.clear()
+                self.replace({**self.params, "input_mode": "off"})
+                self.status.set_text("色卡已保存，请选择校正方式")
+            except OSError as err:
+                gy_log.event("input_store", "failed", exc=err)
+                self.status.set_text("无法保存标定文件，请检查配置目录")
+
+    def input_panel(self):
+        self.note(self.camera or "未识别 RAW 机型")
+        self.note(self.fit_source)
+        mode = self.params.get("input_mode", "off")
+        create = button("从当前照片标定 24 色卡", self.calibrate)
+        create.set_sensitive(bool(self.camera))
+        self.panel.add(create)
+        self.note("darktable 已显影并转换到 sRGB。可在套用滤镜前额外校正。")
+        for key, title in calibration.MODES.items():
+            b = button(
+                title + ("   ✓" if mode == key else ""),
+                lambda k=key: self.replace({**self.params, "input_mode": k}),
+            )
+            if key == mode:
+                style(b, "select")
+            b.set_sensitive(key == "off" or calibration.allowed(self.fit, key))
+            self.panel.add(b)
+        if calibration.allowed(self.fit, mode):
+            self.panel.add(button("单独导出输入 .cube", lambda: self.cube_dialog(True, True)))
+        if self.fit:
+            self.note(
+                f"18 块彩色三折验证 · 平均 ΔE00\n校正前   {self.fit['before']:.2f}"
+                f"\n只校色   {self.fit['chroma']['after']:.2f}"
+                f"\n含灰阶   {self.fit['chart']['after']:.2f}"
+            )
+            self.note("同一张色卡的估计，不代表其他光源和场景。没有降低色差的模式已禁用。")
+        self.note("含灰阶会改变明暗，仅适用于同一光源、曝光和显影设置。个人色卡优先。")
+        self.note("同步编辑时逐张读取机型。机型无匹配、JPEG、PNG 和 TIFF 跳过附加校正。")
+
     def profile_panel(self):
         p = self.params
         active = p.get("profile", "")
         external = p.get("cube_path")
+        mode = p.get("input_mode", "off")
+        if self.thumb_mode != mode:
+            self.profile_thumbs.clear()
+            self.thumb_mode = mode
+        if mode != "off":
+            self.note(
+                calibration.MODES[mode]
+                if calibration.allowed(self.fit, mode)
+                else "当前图片未应用额外输入标定。"
+            )
         row = box()
         row.pack_start(button("导入 .cube", self.cube_dialog), True, True, 0)
         save = button("导出 .cube", lambda: self.cube_dialog(True))
@@ -589,9 +673,11 @@ class Studio:
         self.panel.add(line)
         if current:
             self.note(profiles.description(active))
+            if active.startswith("cam_") and calibration.allowed(self.fit, mode):
+                self.note("同拍拟合以默认显影为起点，额外输入标定可能改变效果。")
         elif external:
             self.note("外部色表仅在本次编辑和同步保存中生效。")
-        mini = scaled(self.rgb, 106)
+        mini = calibration.apply(scaled(self.rgb, 106), self.fit, mode)
         grid = Gtk.Grid(column_spacing=6, row_spacing=7, column_homogeneous=True)
         for idx, (key, name) in enumerate(groups[self.collection].items()):
             b = Gtk.Button()
@@ -617,7 +703,7 @@ class Studio:
                 style(b, "select")
             grid.attach(b, idx % 2, idx // 2, 1, 1)
         self.panel.add(grid)
-        self.note("sRGB · D65。导出仅包含当前模拟与强度。品牌系列为原创风格模拟。")
+        self.note("sRGB · D65。导出仅包含模拟与强度，输入标定不写入 .cube。")
 
     def slider(self, k, title, lo, hi, default, callback=None):
         value = self.params.get(k, default)
@@ -672,6 +758,10 @@ class Studio:
             self.panel.add(row)
 
         name = self.page
+        if name == "输入标定":
+            self.input_panel()
+            self.panel.show_all()
+            return
         if name == "胶片与相机":
             self.profile_panel()
             self.panel.show_all()
@@ -837,6 +927,7 @@ class Studio:
             ):
                 p.pop(key, None)
         ticket = self.ticket
+        p["_input_fit"] = self.fit
         future = self.pool.submit(E.render, self.rgb, self.a, p)
         future.add_done_callback(lambda f: GLib.idle_add(self.finish, ticket, f))
         return False
@@ -875,8 +966,8 @@ class Studio:
         self.window.destroy()
 
 
-def edit(rgb, a, count, prefs):
-    studio = Studio(rgb, a, count, prefs)
+def edit(rgb, a, count, prefs, camera="", full=None):
+    studio = Studio(rgb, a, count, prefs, camera, full)
     Gtk.main()
     studio.pool.shutdown()
     return studio.result

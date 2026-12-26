@@ -37,5 +37,6 @@ with tempfile.TemporaryDirectory() as temp:
     run(*args)
     run(*args, "--verify")
     run("tests/check_platform.py", temp)
+    run("tests/check_calibration.py")
     run("native/ui_smoke.py")
     run(*args, "--uninstall")

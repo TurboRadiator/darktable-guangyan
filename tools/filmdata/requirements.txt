@@ -1,0 +1,9 @@
+# Build-time only, install spectral-film-lut separately as described in README.md.
+colour-science==0.4.7
+numpy==2.5.5
+scipy==1.18.1
+numba==0.68.1
+matplotlib==3.11.2
+networkx==3.7
+imageio==2.39.0
+pillow==13.0.0

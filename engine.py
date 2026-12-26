@@ -5,7 +5,7 @@ import os, tempfile, json
 from rgbio import read
 import cv2 as cv
 import numpy as np
-import geometry, skin, filters, layout, collage, profiles
+import geometry, skin, filters, layout, collage, profiles, calibration
 from export_copy import save_copy
 
 cv.setNumThreads(3)
@@ -187,6 +187,7 @@ def brush(frame, original, strokes):
 def render(rgb, analysis, settings):
     p = dict(settings)
     faces, poses, p["_parts"] = analysis.for_image(rgb, p.get("target", 0))
+    rgb = calibration.apply(rgb, p.pop("_input_fit", None), p.get("input_mode"))
     image = layout.prepare(rgb, p)
     image = skin.apply(image, faces, poses, p)
     # Part-specific edits use the same coordinates as the landmark detector.

@@ -9,6 +9,8 @@ on:
       - 'native/**'
       - 'sources.json'
       - 'tests/check_platform.py'
+      - 'tests/check_calibration.py'
+      - 'color_data/**'
       - '.github/workflows/desktop.yml'
 concurrency:
   group: desktop-${{ github.ref }}

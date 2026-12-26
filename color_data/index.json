@@ -1,0 +1,233 @@
+{
+  "film_kodak_portra_160": {
+    "name": "Kodak Portra 160",
+    "group": "光谱 · 柯达与爱克发",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Portra Endura Paper，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "04ee310d54f806f03690ffbb4c6c5a7aa859813a9e7d315e8126d9b1b96f2506"
+  },
+  "film_kodak_portra_400": {
+    "name": "Kodak Portra 400",
+    "group": "光谱 · 柯达与爱克发",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Portra Endura Paper，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "502b536b84c82649bcb4a44704d96dddcd06d70dd02cea0940962c0cb5ced5d0"
+  },
+  "film_kodak_portra_800": {
+    "name": "Kodak Portra 800",
+    "group": "光谱 · 柯达与爱克发",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Portra Endura Paper，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "9ff09cdc48140d66bf4faf1eaca9c2d7736e2ced2d0147b1e2be378eb365fc44"
+  },
+  "film_kodak_ektar_100": {
+    "name": "Kodak Ektar 100",
+    "group": "光谱 · 柯达与爱克发",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Portra Endura Paper，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "413b8488095486396c01d4598e5fd47e1169d9a5260b6ac28d5953081add3c61"
+  },
+  "film_kodak_gold_200": {
+    "name": "Kodak Gold 200",
+    "group": "光谱 · 柯达与爱克发",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Portra Endura Paper，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "e1e9595fb233e25db89f3f8072c3b2b79cf6dfe37cd07cd63f9e0c81279535eb"
+  },
+  "film_kodak_ultramax_400": {
+    "name": "Kodak Ultramax 400",
+    "group": "光谱 · 柯达与爱克发",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Portra Endura Paper，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "4f0ca361dbc53729e49abb42320ba4c1225f0f0515358c6b6d89b512827fb865"
+  },
+  "film_kodak_vericolor_iii": {
+    "name": "Kodak Vericolor III",
+    "group": "光谱 · 柯达与爱克发",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Portra Endura Paper，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "364b4881f2f9341ab9772fc39febc1b1caa5a79e8a5ffb7ca1a1234c655acdc9"
+  },
+  "film_agfa_vista_100": {
+    "name": "Agfa Vista 100",
+    "group": "光谱 · 柯达与爱克发",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Portra Endura Paper，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "a32e65d9fc4cff2458fd3da215f84a56b0353b7b557e0e6295e7ab6e4a3f5599"
+  },
+  "film_fuji_c200": {
+    "name": "Fuji C200",
+    "group": "光谱 · 富士",
+    "description": "胶片数据表光谱模拟，搭配 Fuji Crystal Archive DPII，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "6f1f23ebd2ed52088265836d6125264ebcd8a06d5984710ba3858aaaa3f64689"
+  },
+  "film_fuji_superia_xtra_400": {
+    "name": "Fuji Superia X-Tra 400",
+    "group": "光谱 · 富士",
+    "description": "胶片数据表光谱模拟，搭配 Fuji Crystal Archive DPII，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "000391e0758ceb620c29be6dd1196aaec618f2a88f4fa3e4f684d16fcdcc287d"
+  },
+  "film_fuji_superia_reala": {
+    "name": "Fuji Superia Reala",
+    "group": "光谱 · 富士",
+    "description": "胶片数据表光谱模拟，搭配 Fuji Crystal Archive DPII，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "32546d00eef70524cb1c84568605ecbc7e668f4d77750b06e6e5bfc6059187b8"
+  },
+  "film_fuji_pro_160s": {
+    "name": "Fuji Pro 160S",
+    "group": "光谱 · 富士",
+    "description": "胶片数据表光谱模拟，搭配 Fuji Crystal Archive DPII，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "ba51dc102beb8a63b4b04e9d375b02def000d88b84a08f5f0e31a1cbfaaf1621"
+  },
+  "film_fuji_pro_160c": {
+    "name": "Fuji Pro 160C",
+    "group": "光谱 · 富士",
+    "description": "胶片数据表光谱模拟，搭配 Fuji Crystal Archive DPII，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "5188070f764c7566babb179f3ca1d1613ffae81fb865d780bbb3c9bd3ede5787"
+  },
+  "film_fuji_pro_400h": {
+    "name": "Fuji Pro 400H",
+    "group": "光谱 · 富士",
+    "description": "胶片数据表光谱模拟，搭配 Fuji Crystal Archive DPII，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "e3ae157b38f787e1f63bf35c432623c2af9ace216d8d40f915fc70be5ed90e7d"
+  },
+  "film_fuji_natura_1600": {
+    "name": "Fuji Natura 1600",
+    "group": "光谱 · 富士",
+    "description": "胶片数据表光谱模拟，搭配 Fuji Crystal Archive DPII，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "535ff7dd7c92d8f03e71eab2bef008e4bd173bbfaad33f1d15b9872db342dd51"
+  },
+  "film_fuji_provia_100f": {
+    "name": "Fuji Provia 100F",
+    "group": "光谱 · 富士",
+    "description": "胶片数据表光谱模拟，反转片直接透射观察，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "324a0b5051b90c3488754b7079612fe0e8d27a4179bdb39f9e85724ea1ca8e06"
+  },
+  "film_fuji_velvia_50": {
+    "name": "Fuji Velvia 50",
+    "group": "光谱 · 富士",
+    "description": "胶片数据表光谱模拟，反转片直接透射观察，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "c89a3ba857dbaa761a711a838d41566915be495156db4fa4dae24447ec416ffc"
+  },
+  "film_kodachrome_64": {
+    "name": "Kodachrome 64",
+    "group": "光谱 · 柯达与爱克发",
+    "description": "胶片数据表光谱模拟，反转片直接透射观察，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "0ad5cc9699ad1e1d793a0d76f290fcd2bef0fc921bc82e51b0d17645534512ec"
+  },
+  "film_kodak_ektachrome_100d": {
+    "name": "Kodak Ektachrome 100D",
+    "group": "光谱 · 柯达与爱克发",
+    "description": "胶片数据表光谱模拟，反转片直接透射观察，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "9135d7820bc30736fa1bedacd3be479e200cc18d5a981d0dd7a0b0a34e29261c"
+  },
+  "film_kodak_5203": {
+    "name": "VISION3 50D 5203",
+    "group": "光谱 · 电影与黑白",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Vision 2383，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "d7ad1767d363dedb116b58e7972756c56c23bc4b8de3af3ec1beac9d9122b72e"
+  },
+  "film_kodak_5207": {
+    "name": "VISION3 250D 5207",
+    "group": "光谱 · 电影与黑白",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Vision 2383，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "91624269b1d4b7889e811be3dd61576eee33f5501d5e4bb537435f2242157ad8"
+  },
+  "film_kodak_5213": {
+    "name": "VISION3 200T 5213",
+    "group": "光谱 · 电影与黑白",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Vision 2383，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "9082e4922a3d701a1243c7e63046b1db1224df76c39e03bbc8c875a203a21ee5"
+  },
+  "film_kodak_5219": {
+    "name": "VISION3 500T 5219",
+    "group": "光谱 · 电影与黑白",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Vision 2383，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "0f68f4632626b81be2dbebd10b724a80c56651501b35ac95c30a4b8c0132aacb"
+  },
+  "film_fuji_eterna_500": {
+    "name": "Fuji Eterna 500",
+    "group": "光谱 · 电影与黑白",
+    "description": "胶片数据表光谱模拟，搭配 Fuji Eterna-CP Type 3513DI，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "7e2ece9f5cddcf24393767388c8ce705907ab74ea94fbf452b8e5fd83c1126e6"
+  },
+  "film_fuji_eterna_500_vivid": {
+    "name": "Fuji Eterna 500 Vivid",
+    "group": "光谱 · 电影与黑白",
+    "description": "胶片数据表光谱模拟，搭配 Fuji Eterna-CP Type 3513DI，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "8f7dacde9e680cf90b82b22cdc78646aea37c78a72ba928eebd78ebb257c6d69"
+  },
+  "film_kodak_tri_x_400": {
+    "name": "Kodak Tri-X 400",
+    "group": "光谱 · 电影与黑白",
+    "description": "胶片数据表光谱模拟，搭配 Kodak Professional Polymax Fine-Art Paper，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "2a6ccb937b82a5e1af2de9a6def3d1676cb123cdab01b12e650ab3a5a5cd6940"
+  },
+  "film_kodak_5222": {
+    "name": "Kodak Double-X 5222",
+    "group": "光谱 · 电影与黑白",
+    "description": "胶片数据表光谱模拟，搭配 Kodak 2302，白平衡 D65。",
+    "source": "https://github.com/JanLohse/spectral_film_lut/tree/v0.20.1",
+    "sha256": "646e875a8731be089422050507b766aba9dba20ce3956d4751bd3bcdd6895104"
+  },
+  "sg_provia_std": {
+    "name": "Provia Std",
+    "group": "开源 LUT · 富士",
+    "description": "S. Guyader / FilmSim · CC0。由原始 8 位 HaldCLUT 重采样，非原厂色表。",
+    "source": "https://github.com/sguyader/FilmSim/tree/1453b2b55c48d99a889b1e455f91f6898ba2db41",
+    "sha256": "bf3841c23cafd40c78440394c20e62ef3a48f261434827ed2dc71e3dd54de001"
+  },
+  "sg_velvia_vivid_v2": {
+    "name": "Velvia Vivid",
+    "group": "开源 LUT · 富士",
+    "description": "S. Guyader / FilmSim · CC0。由原始 8 位 HaldCLUT 重采样，非原厂色表。",
+    "source": "https://github.com/sguyader/FilmSim/tree/1453b2b55c48d99a889b1e455f91f6898ba2db41",
+    "sha256": "63abd854015bdc3ada9c1e2f3e74bf60f5a256ec02b206e4d5c23ce9abfa7046"
+  },
+  "sg_classic_chrome": {
+    "name": "Classic Chrome",
+    "group": "开源 LUT · 富士",
+    "description": "S. Guyader / FilmSim · CC0。由原始 8 位 HaldCLUT 重采样，非原厂色表。",
+    "source": "https://github.com/sguyader/FilmSim/tree/1453b2b55c48d99a889b1e455f91f6898ba2db41",
+    "sha256": "2bb67661bd4e875e3a01098021b35d1e048b37a709b395125e9b24546411f9dc"
+  },
+  "sg_acros": {
+    "name": "Acros",
+    "group": "开源 LUT · 富士",
+    "description": "S. Guyader / FilmSim · CC0。由原始 8 位 HaldCLUT 重采样，非原厂色表。",
+    "source": "https://github.com/sguyader/FilmSim/tree/1453b2b55c48d99a889b1e455f91f6898ba2db41",
+    "sha256": "a99291be671012098f347d5c9dbe1b145c56ee4de62c15d9cd894064d9f7658a"
+  },
+  "hncs_jpeg_to_phocus": {
+    "name": "X2D II · JPEG → Phocus",
+    "group": "实测互转 · X2D II",
+    "description": "仅用于 X2D II 100C 机内 JPEG 已转 sRGB，拟合 Phocus 默认 SDR。 Thomas Hammoudi · CC BY 4.0",
+    "source": "https://github.com/ThomasHMD/hncs-lightroom-profile/tree/f3e9f7fea33dd13d0e64c447198a63215a451465/data",
+    "sha256": "45cb5b3154cd640d85c6af054f9297daa488cf29f853237c9c296fe8f3c89d7e"
+  },
+  "hncs_phocus_to_jpeg": {
+    "name": "X2D II · Phocus → JPEG",
+    "group": "实测互转 · X2D II",
+    "description": "仅用于 X2D II 100C 的 Phocus 默认 SDR 已转 sRGB，拟合机内 JPEG。 Thomas Hammoudi · CC BY 4.0",
+    "source": "https://github.com/ThomasHMD/hncs-lightroom-profile/tree/f3e9f7fea33dd13d0e64c447198a63215a451465/data",
+    "sha256": "451e391148ab90b09e2d0ba6f51a93238cf86be1422bf65a8a9030c184fe098d"
+  }
+}

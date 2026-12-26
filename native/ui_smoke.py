@@ -32,7 +32,7 @@ def smoke(config):
     y, x = np.mgrid[0:256, 0:384]
     frame = np.stack([x * 159, y * 257, (x + y) * 95], axis=-1).astype("u2")
     empty = Analysis([], [], np.zeros(x.shape, "u1"))
-    s = Studio(frame, empty, 1, config / "prefs.json")
+    s = Studio(frame, empty, 1, config / "prefs.json", "CANON / EOS 5D")
     failures = []
 
     def on_error(*info):
@@ -43,13 +43,18 @@ def smoke(config):
     sys.excepthook = on_error
 
     def exercise():
+        s.nav["输入标定"].set_active(True)
+        assert s.fit and s.fit["chart"]["after"] < s.fit["before"]
+        s.replace({"input_mode": "chroma"})
         s.nav["唇颊与牙齿"].set_active(True)
         s.nav["胶片与相机"].set_active(True)
         for i, group in enumerate(profiles.collections().values()):
             s.group_menu.set_active(i)
             assert all(key in s.profile_thumbs for key in group)
         s.choose_profile("h3d_ccd")
-        assert s.params["profile"] == "h3d_ccd" and s.group_menu.get_active() == 0
+        assert "h3d_ccd" in profiles.collections()[s.collection]
+        s.choose_profile("film_kodak_portra_400")
+        assert s.params["profile"] == "film_kodak_portra_400" and s.group_menu.get_active() == 0
         GLib.timeout_add(100, complete)
         return False
 
@@ -69,7 +74,7 @@ def smoke(config):
     GLib.timeout_add(200, exercise)
     Gtk.main()
     s.pool.shutdown()
-    assert not failures and s.result and s.result["profile"] == "h3d_ccd", failures
+    assert not failures and s.result and s.result["profile"] == "film_kodak_portra_400", failures
     print("GTK studio opened, browsed all collections, rendered and accepted a 16-bit preview.")
 
 
