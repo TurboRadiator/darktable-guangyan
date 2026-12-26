@@ -1,0 +1,95 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1000" height="340" viewBox="0 0 1000 340"
+     role="img" aria-labelledby="title description" xml:lang="zh-CN"
+     font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <title id="title">光颜 · 手动校准下颌线</title>
+  <desc id="description">面部重塑中开启编辑下颌线，拖动下颌轮廓上的十三个锚点，预览减双下巴效果。图示强度为 70。</desc>
+  <defs>
+    <radialGradient id="studio" cx=".46" cy=".35" r=".72">
+      <stop stop-color="#4a4341"/>
+      <stop offset="1" stop-color="#191a1e"/>
+    </radialGradient>
+    <linearGradient id="skin" x1="0" y1=".15" x2=".95" y2=".47">
+      <stop stop-color="#7e6054"/>
+      <stop offset=".43" stop-color="#a57f69"/>
+      <stop offset="1" stop-color="#624839"/>
+    </linearGradient>
+    <linearGradient id="neck" x2="0" y2="1">
+      <stop offset=".37" stop-color="#3d2c25"/>
+      <stop offset="1" stop-color="#795b4e"/>
+    </linearGradient>
+    <linearGradient id="shadow" x2="0" y2="1">
+      <stop offset=".2" stop-color="#201619" stop-opacity=".5"/>
+      <stop offset=".76" stop-color="#201619" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1000" height="340" rx="18"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#frame)" stroke-linejoin="round" stroke-linecap="round">
+    <rect width="1000" height="340" fill="#222429"/>
+    <rect width="578" height="340" fill="url(#studio)"/>
+
+    <!-- Abstract lower face and neck. -->
+    <path d="M170 125 Q184 236 151 274 C127 302 64 302 12 340 H536
+             C484 302 421 302 397 274 Q364 236 378 125Z" fill="url(#neck)"/>
+    <path d="M171 143 H377 L377 252 Q270 342 171 252Z" fill="url(#shadow)"/>
+    <path d="M101 0 C110 124 144 178 208 219 Q274 255 340 219 C404 178 438 124 447 0Z"
+          fill="url(#skin)"/>
+    <g fill="none" stroke="#f8d7b6" opacity=".58" stroke-width="1.7">
+      <path d="M101 0 Q104 47 116 84 M447 0 Q444 47 432 84"/>
+      <path d="M172 190 C183 318 96 272 12 340 M376 190 C365 318 452 272 536 340"/>
+      <path d="M240 34 Q231 52 251 54 Q274 71 297 54 Q317 52 308 34"/>
+      <path d="M236 111 Q252 109 274 113 Q296 109 312 111 M252 133 Q274 141 296 133"/>
+    </g>
+    <path d="M208 109 C237 110 247 92 274 101 C301 92 311 110 340 109
+             Q320 111 302 127 Q274 144 246 127 Q228 111 208 109Z" fill="#764540" opacity=".6"/>
+    <path d="M208 109 C234 115 251 107 274 113 C297 107 314 115 340 109" stroke="#503431" fill="none" stroke-width="2"/>
+
+    <!-- Thirteen jaw handles, including the chin and the active handle. -->
+    <path d="M116 84 Q122 108 132 128 Q141 149 154 167 Q165 183 179 197
+             Q193 210 208 219 Q224 228 240 232 Q274 241 308 232 Q324 228 340 219
+             Q355 210 369 197 Q383 183 394 167 Q407 149 416 128 Q426 108 432 84"
+          stroke="#6effe3" fill="none" stroke-width="3"/>
+    <defs>
+      <g id="knots" fill="#52f2d6">
+        <circle cx="116" cy="84" r="5"/>
+        <circle cx="132" cy="128" r="5"/>
+        <circle cx="154" cy="167" r="5"/>
+        <circle cx="179" cy="197" r="5"/>
+        <circle cx="208" cy="219" r="5"/>
+        <circle cx="240" cy="232" r="5"/>
+        <circle cx="274" cy="236" r="6.5" fill="#ffb84c"/>
+        <circle cx="308" cy="232" r="5"/>
+        <circle cx="340" cy="219" r="5"/>
+        <circle cx="369" cy="197" r="5"/>
+        <circle cx="394" cy="167" r="8" fill="#ffb84c"/>
+        <circle cx="416" cy="128" r="5"/>
+        <circle cx="432" cy="84" r="5"/>
+      </g>
+    </defs>
+    <use xlink:href="#knots" stroke="#16181c" stroke-width="5" stroke-opacity=".65"/>
+    <use xlink:href="#knots" stroke="#fff" stroke-width="1.8"/>
+    <path d="M400 173 L410 208 L416 197 L426 211 L433 206 L422 192 L435 191Z"
+          stroke="#211f22" stroke-width="2" fill="#fffdf7"/>
+    <path d="M400 235 V211 M394 218 L400 211 L406 218" stroke="#ffb84c" stroke-width="2.5" fill="none"/>
+    <text x="419" y="233" fill="#ffda9d" font-size="18">拖动锚点</text>
+
+    <!-- Controls shown in edit mode. -->
+    <g transform="translate(620 0)" fill="#f3f4f6">
+      <text y="64" font-size="27" font-weight="700">面部重塑</text>
+      <path d="M0 88 H338" stroke="#44464c"/>
+      <rect y="112" width="180" height="50" rx="9" fill="#304e4d" stroke="#8ee5d2" stroke-width="1.5"/>
+      <path d="M22 137 l6 6 12 -13" fill="none" stroke="#9eecd9" stroke-width="3"/>
+      <rect x="194" y="112" width="144" height="50" rx="9" fill="#30333c" stroke="#484b54"/>
+      <g font-size="20" text-anchor="middle">
+        <text x="105" y="144" fill="#b7f4e7">编辑下颌线</text>
+        <text x="266" y="144">重置锚点</text>
+      </g>
+      <text y="215" font-size="21">减双下巴</text>
+      <text x="338" y="215" font-size="22" fill="#a5efde" text-anchor="end">70</text>
+      <path d="M0 242 H338" stroke="#505560" stroke-width="6"/>
+      <path d="M0 242 H236.6" stroke="#86dfcb" stroke-width="6"/>
+      <circle cx="236.6" cy="242" r="10" fill="#ccfff3"/>
+      <text y="300" font-size="18" fill="#b6bbc6">双击锚点可恢复该点的识别位置</text>
+    </g>
+  </g>
+</svg>

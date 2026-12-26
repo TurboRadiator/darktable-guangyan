@@ -1,18 +1,43 @@
-# 光颜 · Guangyan for darktable
+<div align="center">
 
-**v0.5.2 · Linux Flatpak · Windows x64 · macOS Apple Silicon · [GPL-3.0-or-later](LICENSE)**
+# 光颜 · Guangyan
 
-光颜是 darktable 的本地人像精修插件。先在暗房调好曝光和白平衡，再打开光颜处理肤质、脸型、体态和色彩。保存时，光颜把全尺寸副本写到原片旁边。darktable 会自动导入副本，将它与原片分组，并沿用原片的星级。原片保持不变。
+**darktable 的本地人像工作台**
 
-Guangyan adds offline portrait retouching and batch editing to darktable. It saves a new 16-bit PNG by default. The editor uses Simplified Chinese. [English quick start](#english-quick-start)
+人像精修　·　胶片与相机模拟　·　16 位副本　·　批量处理
 
-[安装](#安装) · [第一张照片](#第一张照片) · [批量处理](#批量处理) · [机型标定与色表来源](CALIBRATION.md) · [导出与隐私](#导出与隐私) · [常见问题](#常见问题) · [全部控件](CONTROLS.md) · [测试记录](TESTING.md)
+[安装](#安装)　／　[第一张照片](#第一张照片)　／　[下颌线微调](#下颌线微调)　／　[导出与隐私](#导出与隐私)　／　[English](#english-quick-start)
+
+</div>
+
+先在 darktable 暗房调好曝光和白平衡，再打开光颜处理肤质、脸型、体态和色彩。保存时，光颜在原片旁写入全尺寸副本，darktable 自动导入副本并将它与原片分组，沿用原片的星级。**原片保持不变，照片在本机处理。**
+
+Guangyan brings offline portrait editing and batch processing to darktable. The interface is in Simplified Chinese. [English quick start](#english-quick-start)
+
+## 下颌线微调
+
+**v0.5.3** 支持在照片上拖动 13 个下颌锚点。遇到歪头、单侧遮挡，或一侧收得过多时，可以只修正那一段。新版也放缓了下颌到颈部的过渡，减轻高强度下的硬边。
+
+![下颌线编辑示意图。拖动任一锚点微调轮廓，双击恢复单点](docs/jaw-guide.svg)
+
+1. **找到下颌。** 打开工作台，在「面部重塑」顶部点「编辑下颌线」→「定位下颌」。合影可以先从右上角选定一个人。
+2. **贴合轮廓。** 点「设为 70」开始预览。让中间的金点对准下巴尖，沿第一道下颌边缘排好两侧的点。拖动时画面会更新。强度为 0 时可以先校准位置。
+3. **检查效果。** 用「按住隐藏锚点」临时隐藏辅助线，按住空格看原图。某一侧收紧过多，就将那侧相邻的两个点稍往颈部移。若仍有褶皱，检查保护线是否画到了第二道褶皱上。
+4. **回到整张照片。** 点「完成编辑」或按 `Esc`，再检查其他塑形、调色和构图叠加后的效果。点「保存副本」按原尺寸重算。导出的照片不含辅助线和圆点。
+
+| 想做的调整 | 操作 |
+| --- | --- |
+| 还原一个点 | 双击该点。一次拖动只需撤销一次，`Ctrl+Z` 撤销，`Ctrl+Y` 重做。 |
+| 还原整条线 | 点「重置锚点」恢复当前所选人物的自动轮廓，保留强度。 |
+| 只改下颌，不动其他设置 | 在编辑面板点「设为 70」。选用「一键预设」中的「下颌清晰」会替换原来整套效果参数。 |
+
+> 编辑时只预览「减双下巴」，以便在裁剪和形变前校准位置。保存时会应用全部调节。手动锚点只在当前照片的本次编辑中有效，配方和批量处理不会把坐标带到别的照片上。
 
 ## 安装
 
 | 系统 | 入口 |
 | --- | --- |
-| Linux x86-64 · Flatpak | 下方安装命令 |
+| Linux x86-64 · Flatpak | [Flatpak 安装命令](#linux-flatpak) |
 | Windows x64 | 安装 Miniforge3 后打开 `native\install-windows.cmd` |
 | macOS 15+ · Apple 芯片 | 安装 arm64 Miniforge3 后运行 `bash native/install-macos.command` |
 
@@ -54,10 +79,12 @@ python3 install.py --verify
 
 ## 常用工具
 
+[全部控件](CONTROLS.md)　·　[批量处理](#批量处理)　·　[胶片与相机](#胶片与相机)　·　[机型标定](CALIBRATION.md)　·　[诊断](#本地诊断)　·　[常见问题](#常见问题)
+
 | 你想做什么 | 在工作台中怎么做 |
 | --- | --- |
 | 保留皮肤纹理 | 从「一键预设」中的「原生肌理」开始，在「肤质精修」里微调磨皮和肌理。用「局部画笔」的消除笔处理小瑕疵。 |
-| 调整下颌线 | 点「下颌清晰」可单独以 70 的强度减淡颏下褶皱。在「面部重塑」中调节「减双下巴」，该项保留下巴尖和下颌线。旧配方如有瘦脸、下颌线提拉等额外调节，仍会改变脸型。 |
+| 调整下颌线 | 打开「面部重塑」中的「编辑下颌线」，可分别修正左右两侧。[查看图解](#下颌线微调) |
 | 调整肩颈和姿态 | 用「自动美体」调整肩颈、腰胯和四肢，用「姿态优化」调整双肩平衡和躯干。检查人物旁的门框、栏杆等直线。 |
 | 给脸部补光 | 在「面部光影」中先试 +10 到 +25。光照沿面部轮廓连续过渡，可单独调整高光、鼻影等。 |
 | 试妆 | 在「唇颊与牙齿」中试用淡杏、豆沙或冷莓，再微调腮红、唇色和各自的色调。这三个快捷组合保留原来的光线、滤镜和形变。 |
@@ -75,8 +102,8 @@ python3 install.py --verify
 | 操作 | 会沿用什么 |
 | --- | --- |
 | 在合影中选脸 | 可选「全部人物」「最大人脸」或从左到右的序号。若两人互换位置，下一张的第 1 张脸就换了人。发色、身体肤色和全图光效仍可能影响其他人。 |
-| 同步到其余照片 | 会沿用所选的参数和本次导入的外部色表。手动画笔的笔迹只留在首张，避免把同一位置的修补画到下一张照片上。 |
-| 下次继续使用 | 在「一键预设」的「我的配方」中点「保存当前参数」，下次点「载入上次保存」。本机只保留一套个人配方，包含效果参数和追色统计，不含照片、笔迹、文字、文件路径或选脸位置。 |
+| 同步到其余照片 | 会沿用所选的参数和本次导入的外部色表。画笔笔迹和手动下颌锚点只用于首张，后续照片使用各自检测到的轮廓。 |
+| 下次继续使用 | 在「一键预设」的「我的配方」中点「保存当前参数」，下次点「载入上次保存」。本机只保留一套个人配方，包含效果参数和追色统计，不含照片、笔迹、手动锚点、文字、文件路径或选脸位置。 |
 
 ## 胶片与相机
 
@@ -161,6 +188,7 @@ python3 install.py --verify
 | 安装器提示 Python 版本或架构不符 | 运行 `flatpak run --command=python3 org.darktable.Darktable --version` 查看沙箱内的版本。当前依赖锁定为 Python 3.14 和 x86-64。 |
 | 找不到光颜面板 | 确认打开的是 Flatpak 版 darktable，Lua 已启用，插件所在磁盘已挂载且沙箱能读取目录。运行 `python3 install.py --verify`，再完整重启 darktable。 |
 | 提示「收到旧版 8 位输入」 | 完全退出 darktable 并重新启动，加载新版 Lua 面板。只关闭工作台不会重载面板。 |
+| 找不到锚点或拖动后没看到变化 | 确认在「面部重塑」中开启「编辑下颌线」，点「定位下颌」，将强度调到 0 以上。头发和衣领通常会受到保护，过度侧脸或遮挡时效果会减弱或跳过。 |
 | 脸部滑杆没有效果 | 查看工作台顶部检测到的人脸数量。如果为 0，可换一张人脸更大、遮挡更少的照片，或使用局部画笔。 |
 | 副本保存或导入失败 | 先检查原片目录是否允许 Flatpak 写入。若提示「副本已保存，自动导入失败」，请从原目录手动导入已有副本，避免重复导出。 |
 
@@ -168,7 +196,7 @@ python3 install.py --verify
 
 ## 测试与项目资料
 
-[验证记录](TESTING.md) 提供了 17 个测试脚本的运行命令和公开样片来源。项目在两张 Sony α7R ARW 上分别导出 16 位 PNG 和 TIFF。关闭调整时，4 份副本的 RGB 像素都与各自收到的显影图逐值一致。这项测试覆盖这两张照片的显影和导出流程，其他相机的完整 RAW 流程仍待验证。
+[验证记录](TESTING.md) 列出了回归测试、运行方法和公开样片来源。项目在两张 Sony α7R ARW 上分别导出 16 位 PNG 和 TIFF。关闭调整时，4 份副本的 RGB 像素都与各自收到的显影图逐值一致。这项测试覆盖这两张照片的显影和导出流程，其他相机的完整 RAW 流程仍待验证。
 
 [Lua 面板](guangyan.lua) 负责从 darktable 导出和导回照片。[工作台](studio.py) 提供预览和参数编辑。[人像检测](vision.py) 使用 MediaPipe，[渲染引擎](engine.py) 使用 OpenCV、NumPy 和 Pillow 处理图像，[导出模块](export_copy.py) 负责保存和回读校验。
 
@@ -196,7 +224,13 @@ python3 install.py --verify
 3. Choose 16-bit PNG or TIFF for further editing, or 8-bit JPG for sharing. To exclude source metadata and catalog GPS coordinates, uncheck **保留原片元数据（含 GPS 位置）** in the format dialog.
 4. Click **保存副本** to save an sRGB copy beside the original. The folder must be writable. The copy is grouped with the original in darktable. Keep the RAW file for future development.
 
-For a batch, select several images in Lighttable and click **同步保存** after editing the first. Face positions are detected separately in each image. Brush strokes apply only to the first image.
+### Fine-tune the jawline
+
+Open **面部重塑 → 编辑下颌线**. Choose **定位下颌** to zoom in and **设为 70** to try the effect. Drag the 13 points along the jaw, keeping the center point at the chin tip. Double-click to reset one point or use **重置锚点** to reset the selected faces. Hold **按住隐藏锚点** to hide the guide. The editor isolates this effect while you adjust the points. Press `Esc` to see the full composition before saving.
+
+### Batch editing and calibration
+
+For a batch, select several images in Lighttable and click **同步保存** after editing the first. Face positions are detected separately in each image. Brush strokes and manual jaw corrections apply only to the first image. The strength setting carries over to the batch.
 
 Optional **输入标定** applies a camera-specific correction after darktable renders the RAW and before a look is applied. It defaults to off. Save a 24-patch chart for your model or inspect the four experimental camera records. Images with no matching record skip correction. See [measurements and limitations](CALIBRATION.md) before choosing a lookup table.
 

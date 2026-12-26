@@ -1,4 +1,4 @@
-"""Interactive GTK 3 image viewport. Brush coordinates refer to the unframed image."""
+"""Interactive GTK 3 viewport. Brush and jaw coordinates use the unframed image."""
 
 import gi
 
@@ -32,6 +32,9 @@ class Canvas(Gtk.DrawingArea):
         self.points = []
         self.down = None
         self.loc = None
+        self.jaws = {}
+        self.jaw_drag = None
+        self.jaw_moving = False
         self.add_events(
             Gdk.EventMask.BUTTON_PRESS_MASK
             | Gdk.EventMask.BUTTON_RELEASE_MASK
@@ -83,6 +86,81 @@ class Canvas(Gtk.DrawingArea):
         x, y = np.clip(self.offset, -extent, extent)
         return ((w - fw) / 2 + x, (h - fh) / 2 + y, fw, fh)
 
+    def set_jaws(self, lines, callback):
+        """Replace normalized per-face polylines, keeping the grabbed knot during redraw."""
+        if self.jaw_drag and self.jaw_drag[0] not in lines:
+            self.jaw_drag = self.down = None
+            self.jaw_moving = False
+        self.jaws, self.jaw_callback = lines, callback
+        self.queue_draw()
+
+    def focus_jaws(self):
+        """Fit selected contours with enough space to see the neck."""
+        if not self.jaws:
+            return
+        points = np.vstack(list(self.jaws.values()))
+        low, high = points.min(axis=0), points.max(axis=0)
+        width, height = self.get_allocated_width(), self.get_allocated_height()
+        self.fit()
+        _, _, w, h = self.area(self.photo)
+        extent = (high - low) * (w, h)
+        self.magnify(min(width * 0.74 / max(1, extent[0]), height * 0.52 / max(1, extent[1])))
+        _, _, w, h = self.area(self.photo)
+        self.offset[:] = (0.5 - (low + high) / 2) * [w, h]
+        self.offset[1] -= height * 0.05
+        self.limit_pan()
+        self.queue_draw()
+
+    def limit_pan(self):
+        x, y, w, h = self.area(self.photo)
+        self.offset[:] = (
+            x + (w - self.get_allocated_width()) / 2,
+            y + (h - self.get_allocated_height()) / 2,
+        )
+
+    def jaw_hit(self, loc):
+        if not self.jaws or self.original or self.tool or loc is None:
+            return None
+        x, y, w, h = self.area(self.photo)
+        # Pick the closest knot within a constant screen-space radius, even
+        # when several people or a small face make the handles close together.
+        best, hit = 10**2, None
+        for key, line in self.jaws.items():
+            for i, (u, v) in enumerate(line):
+                distance = (x + u * w - loc[0]) ** 2 + (y + v * h - loc[1]) ** 2
+                if distance < best:
+                    best, hit = distance, (key, i)
+        return hit
+
+    def draw_jaws(self, c, x, y, w, h):
+        hot = self.jaw_drag or self.jaw_hit(self.loc)
+        c.save()
+        for key, line in self.jaws.items():
+            points = [(x + u * w, y + v * h) for u, v in line]
+            c.new_path()
+            for px, py in points:
+                c.line_to(px, py)
+            c.set_source_rgba(0.02, 0.07, 0.10, 0.66)
+            c.set_line_width(3.2)
+            c.stroke_preserve()
+            c.set_source_rgba(0.43, 1, 0.89, 0.95)
+            c.set_line_width(1.4)
+            c.stroke()
+            for i, (px, py) in enumerate(points):
+                active, center = hot == (key, i), i == len(points) // 2
+                radius = 6 if active else 4.5 if center else 3.5
+                c.arc(px, py, radius, 0, 6.284)
+                c.set_source_rgba(0.02, 0.06, 0.09, 0.8)
+                c.set_line_width(3)
+                c.stroke_preserve()
+                color = (1, 0.72, 0.30) if center or active else (0.32, 0.95, 0.84)
+                c.set_source_rgb(*color)
+                c.fill_preserve()
+                c.set_source_rgb(1, 1, 1)
+                c.set_line_width(1.2)
+                c.stroke()
+        c.restore()
+
     def draw_image(self, widget, c):
         c.set_source_rgb(0.059, 0.066, 0.079)
         c.paint()
@@ -112,6 +190,8 @@ class Canvas(Gtk.DrawingArea):
             c.fill()
             c.arc(s, y + h / 2, 6, 0, 6.284)
             c.fill()
+        if self.jaws and not self.original and not self.tool:
+            self.draw_jaws(c, x, y, w, h)
         if self.tool and self.loc:
             c.set_source_rgba(1, 0.85, 0.66, 0.97)
             c.set_line_width(1.4)
@@ -130,6 +210,22 @@ class Canvas(Gtk.DrawingArea):
     def press(self, widget, e):
         if e.button not in (1, 2):
             return
+        if e.button == 1:
+            hit = self.jaw_hit((e.x, e.y))
+            if hit:
+                key, i = hit
+                u, v = self.jaws[key][i]
+                if getattr(e, "type", None) == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+                    self.jaw_drag = self.down = None
+                    self.jaw_callback("reset", key, i, u, v)
+                else:
+                    self.down = self.loc = (e.x, e.y)
+                    self.jaw_drag, self.jaw_moving = hit, False
+                    self.jaw_start = (u, v)
+                self.queue_draw()
+                return True
+        if self.jaw_drag:
+            return True
         self.down = (e.x, e.y)
         self.pan = e.button == 2 or (not self.tool and not self.compare)
         if not self.pan:
@@ -143,9 +239,22 @@ class Canvas(Gtk.DrawingArea):
 
     def move(self, widget, e):
         self.loc = (e.x, e.y)
-        if self.down:
+        if self.jaw_drag:
+            if self.original or self.tool or (self.loc == self.down and not self.jaw_moving):
+                return True
+            # Begin on actual movement so a click or double-click cannot
+            # add a spurious undo step. Keep the initial pointer offset.
+            if not self.jaw_moving:
+                self.jaw_moving = True
+                self.jaw_callback("begin", *self.jaw_drag, *self.jaw_start)
+            _, _, w, h = self.area(self.photo)
+            u = self.jaw_start[0] + (e.x - self.down[0]) / w
+            v = self.jaw_start[1] + (e.y - self.down[1]) / h
+            self.jaw_callback("move", *self.jaw_drag, float(u), float(v))
+        elif self.down:
             if self.pan:
                 self.offset += np.array(self.loc) - self.down
+                self.limit_pan()
                 self.down = self.loc
             elif self.points:
                 u, v = self.uv(e)
@@ -155,6 +264,16 @@ class Canvas(Gtk.DrawingArea):
         self.queue_draw()
 
     def release(self, widget, e):
+        if self.jaw_drag:
+            if e.button != 1:
+                return True
+            if (e.x, e.y) != self.loc:
+                self.move(widget, e)
+            if self.jaw_drag and self.jaw_moving:
+                key, i = self.jaw_drag
+                self.jaw_callback("end", key, i, *self.jaws[key][i])
+            self.jaw_drag = None
+            self.jaw_moving = False
         if self.points:
             self.callback(self.tool, self.radius, self.points)
         self.points = []

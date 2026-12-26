@@ -67,11 +67,16 @@ def main(job, source, mode, count):
         p = dict(NATURAL)
     elif mode == "reuse":
         p = json.loads((job / "params.json").read_text(encoding="utf-8"))
+        p.pop("jaw_points", None)
+        p.pop("strokes", None)
     else:
         raise ValueError(mode)
     if mode != "reuse":
-        # Coordinates of local brush corrections apply only to the reference frame.
-        write_json(job / "params.json", {k: v for k, v in p.items() if k != "strokes"})
+        # Spatial corrections belong only to the reference frame.
+        write_json(
+            job / "params.json",
+            {k: v for k, v in p.items() if k not in ("strokes", "jaw_points", "_jaws")},
+        )
     settings = p.pop("_export", {})
     # Profile contents must never be copied from the first file of a batch.
     p.pop("_input_fit", None)

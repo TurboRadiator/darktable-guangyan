@@ -122,6 +122,7 @@ class Studio:
         self.power = 75
         self.color = [255, 228, 165]
         self.page = "一键预设"
+        self.jaw_editing = False
         self.collection = None
         self.last_profile = None
         self.profile_thumbs = {}
@@ -346,6 +347,9 @@ class Studio:
     def key(self, _, e):
         if isinstance(self.window.get_focus(), Gtk.Entry):
             return False
+        if e.keyval == Gdk.KEY_Escape and self.jaw_editing:
+            self.jaw_toggle.set_active(False)
+            return True
         if e.keyval == Gdk.KEY_space:
             self.before(True)
             return True
@@ -373,7 +377,9 @@ class Studio:
             w.set_active(n == name)
         self.refreshing = False
         if name != self.page:
-            refresh = self.page == "局部画笔" or name == "局部画笔"
+            refresh = self.jaw_editing or self.page == "局部画笔" or name == "局部画笔"
+            self.jaw_editing = False
+            self.canvas.set_jaws({}, None)
             self.page = name
             self.canvas.tool = 0
             self.split.set_sensitive(name != "局部画笔")
@@ -397,7 +403,9 @@ class Studio:
             self.push()
         self.last = key, now
         self.params[key] = value
-        self.schedule()
+        if key == "target" and self.page == "面部重塑":
+            self.refresh_jaws()
+        self.schedule(live=key == "double_chin" and self.jaw_editing)
 
     def push(self):
         self.history = (self.history + [deepcopy(self.params)])[-45:]
@@ -411,6 +419,7 @@ class Studio:
 
     def sync(self):
         self.refreshing = True
+        self.canvas.set_jaws({}, None)
         t = self.params.get("target", 0)
         self.target.set_active(0 if t == 0 else (1 if t == -1 else t + 1))
         self.refreshing = False
@@ -439,7 +448,7 @@ class Studio:
                 "输入标定": ["input_mode"],
                 "滤镜": ["look"],
                 "胶片与相机": ["profile", "cube_path"],
-                "面部重塑": ["protect_bg"],
+                "面部重塑": ["protect_bg", "jaw_points"],
                 "文字与贴纸": ["sticker", "caption"],
                 "换背景与追色": ["palette", "background"],
                 "局部画笔": ["strokes"],
@@ -465,6 +474,8 @@ class Studio:
                 "_input_fit",
                 "target",
                 "strokes",
+                "jaw_points",
+                "_jaws",
                 "sticker",
                 "background",
                 "caption",
@@ -487,9 +498,15 @@ class Studio:
             self.status.set_text("请先保存个人配方")
 
     def apply_style(self, p):
-        p = {k: v for k, v in p.items() if k not in ("input_mode", "_input_fit")}
+        p = {
+            k: v
+            for k, v in p.items()
+            if k not in ("input_mode", "_input_fit", "jaw_points", "_jaws", "strokes")
+        }
         preserve = {
-            k: v for k, v in self.params.items() if k in ("target", "strokes", "input_mode")
+            k: v
+            for k, v in self.params.items()
+            if k in ("target", "strokes", "input_mode", "jaw_points")
         }
         self.replace({**p, **preserve})
 
@@ -736,6 +753,93 @@ class Studio:
         s.connect("value-changed", change)
         col.add(s)
         self.panel.add(col)
+        return s
+
+    def toggle_jaws(self, widget):
+        self.jaw_editing = widget.get_active()
+        if self.jaw_editing:
+            # Drop the old (possibly rotated or cropped) frame before hit testing.
+            self.canvas.photo = self.canvas.source
+        self.build()
+        self.scroller.get_vadjustment().set_value(0)
+        self.schedule()
+
+    def refresh_jaws(self):
+        lines = E.jaw_lines(self.a, self.params)
+        self.canvas.set_jaws(lines if self.jaw_editing else {}, self.drag_jaw)
+        self.jaw_reset.set_sensitive(any(k in self.params.get("jaw_points", {}) for k in lines))
+
+    def reset_jaws(self):
+        visible = E.jaw_lines(self.a, self.params)
+        edits = self.params.get("jaw_points", {})
+        if not any(k in edits for k in visible):
+            return
+        self.push()
+        for key in visible:
+            edits.pop(key, None)
+        if not edits:
+            self.params.pop("jaw_points", None)
+        self.refresh_jaws()
+        self.schedule()
+
+    def drag_jaw(self, phase, key, index, u, v):
+        if not self.jaw_editing or key not in self.canvas.jaws:
+            return
+        if phase == "begin":
+            self.push()  # One undo step for the whole drag.
+            return
+        if phase == "end":
+            return
+        line = self.canvas.jaws[key].copy()
+        default = E.jaw_lines(self.a, self.params, automatic=True)[key]
+        if phase == "reset":
+            if line[index] == default[index]:
+                return
+            self.push()
+            line[index] = default[index]
+        else:
+            line[index] = E.move_anchor(self.a.faces[int(key) - 1], self.a.size, line, index, (u, v))
+        edits = self.params.setdefault("jaw_points", {})
+        if line == default:
+            edits.pop(key, None)
+            if not edits:
+                del self.params["jaw_points"]
+        else:
+            edits[key] = line
+        self.refresh_jaws()
+        self.schedule(live=True)
+
+    def jaw_panel(self):
+        row = box()
+        self.jaw_toggle = Gtk.ToggleButton(label="编辑下颌线")
+        self.jaw_toggle.set_active(self.jaw_editing)
+        self.jaw_toggle.set_sensitive(bool(self.a.faces))
+        self.jaw_toggle.connect("toggled", self.toggle_jaws)
+        self.jaw_reset = button("重置锚点", self.reset_jaws)
+        self.jaw_reset.set_tooltip_text("恢复所选人物的自动下颌线，保留强度")
+        row.pack_start(self.jaw_toggle, True, True, 0)
+        row.add(self.jaw_reset)
+        self.panel.add(row)
+        self.refresh_jaws()
+        args = next(a for a in GROUPS[self.page] if a[0] == "double_chin")
+        level = self.slider(*args)
+        if self.jaw_editing:
+            row = box()
+            row.add(button("定位下颌", self.canvas.focus_jaws))
+            hold = Gtk.Button(label="按住隐藏锚点")
+            hold.connect("pressed", lambda *_: self.canvas.set_jaws({}, None))
+            hold.connect("released", lambda *_: self.refresh_jaws())
+            row.pack_start(hold, True, True, 0)
+            row.add(button("设为 70", lambda: level.set_value(70)))
+            self.panel.add(row)
+            self.panel.add(label("贴合下颌边缘", "section"))
+            self.note("滚轮放大，拖动圆点贴合下颌与颈部的交界。中央金点是下巴尖。双击可还原单点。")
+            self.note("强度为 0 时只调整位置。哪侧收紧过多，就把那侧的点稍往颈部移。")
+            self.panel.add(label("单项预览", "section"))
+            self.note("这里只预览减双下巴。按 Esc 或再次点「编辑下颌线」查看完整效果。保存时应用全部调节。")
+            self.panel.add(button("完成编辑 · 查看完整效果", lambda: self.jaw_toggle.set_active(False)))
+        else:
+            self.panel.add(Gtk.Separator())
 
     def build(self):
         for w in self.panel.get_children():
@@ -785,26 +889,30 @@ class Studio:
                 )
             self.panel.add(row)
         if name == "面部重塑":
+            self.jaw_panel()
+            if self.jaw_editing:
+                self.panel.show_all()
+                return
             protect = Gtk.CheckButton(label="背景保护")
             protect.set_active(p.get("protect_bg", True))
             protect.connect("toggled", lambda w: self.set("protect_bg", w.get_active()))
             self.panel.add(protect)
             self.note("小头、瘦脸时固定识别到的背景。请放大检查头发边缘和颈部。")
         if name == "一键预设":
-            self.note("选用配方后仍能逐项微调。新配方会替换当前调节，保留画笔和选脸。")
+            self.note("选用配方后仍能逐项微调。新配方会替换当前调节，保留画笔、下颌锚点和选脸。")
             grid = Gtk.Grid(column_homogeneous=True, column_spacing=7, row_spacing=7)
             for i, (text, params) in enumerate(E.PRESETS.items()):
                 b = button(text, lambda x=params: self.apply_style(x))
-                if {k: v for k, v in p.items() if k not in ("target", "strokes")} == params:
+                if {k: v for k, v in p.items() if k not in ("target", "strokes", "jaw_points")} == params:
                     style(b, "select")
                 grid.attach(b, i % 2, i // 2, 1, 1)
             self.panel.add(grid)
             self.panel.add(label("我的配方", "section"))
             self.panel.add(button("保存当前参数", self.save_style))
             self.panel.add(button("载入上次保存", self.load_style))
-            self.note("保存在本机，不含笔迹、文字、图片和选脸。")
+            self.note("保存在本机，不含笔迹、锚点、文字、图片和选脸。")
             if self.count > 1:
-                self.note(f"已选 {self.count} 张。用首张预览，每张重新检测，画笔仅用于首张。")
+                self.note(f"已选 {self.count} 张。每张重新检测，画笔和手动锚点仅用于首张。")
             self.note("滚轮缩放，拖动平移。按空格看原图，Ctrl + Z 撤销。")
         if name in skin.GROUPS or name in geometry.GROUPS:
             if name in ("自动美体", "姿态优化"):
@@ -869,7 +977,8 @@ class Studio:
         for k, options in CHOICES.get(name, {}).items():
             self.panel.add(combo(options, p.get(k, 0), lambda idx, key=k: self.set(key, idx)))
         for args in GROUPS[name]:
-            self.slider(*args)
+            if args[0] != "double_chin":
+                self.slider(*args)
         if name == "滤镜":
             if not hasattr(self, "thumbs"):
                 mini = scaled(self.rgb, 92)
@@ -894,15 +1003,24 @@ class Studio:
             self.panel.add(grid)
         self.panel.show_all()
 
-    def schedule(self):
+    def schedule(self, live=False):
         self.undo_b.set_sensitive(bool(self.history))
         self.redo_b.set_sensitive(bool(self.future))
         self.commit.set_sensitive(False)
+        if live:
+            # Throttle rather than debounce: show completed frames while the
+            # pointer moves and keep only the latest unrendered coordinates.
+            if self.timer:
+                return
+            if self.running:
+                self.pending = True
+                return
+        else:
+            self.status.set_text("更新预览…")
         self.ticket += 1
-        self.status.set_text("更新预览…")
         if self.timer:
             GLib.source_remove(self.timer)
-        self.timer = GLib.timeout_add(75, self.start)
+        self.timer = GLib.timeout_add(16 if live else 75, self.start)
 
     def start(self):
         self.timer = 0
@@ -911,7 +1029,14 @@ class Studio:
             return False
         self.pending = False
         self.running = True
-        p = deepcopy(self.params)
+        if self.jaw_editing:
+            # Edit in detector coordinates. Keep the final recipe untouched
+            # even if it includes other warps, rotation, or a full collage.
+            keys = ("target", "double_chin", "jaw_points")
+            p = deepcopy({k: self.params[k] for k in keys if k in self.params})
+        else:
+            p = deepcopy(self.params)
+            p["_input_fit"] = self.fit
         if self.page == "局部画笔":
             for key in (
                 "crop",
@@ -927,7 +1052,6 @@ class Studio:
             ):
                 p.pop(key, None)
         ticket = self.ticket
-        p["_input_fit"] = self.fit
         future = self.pool.submit(E.render, self.rgb, self.a, p)
         future.add_done_callback(lambda f: GLib.idle_add(self.finish, ticket, f))
         return False
@@ -945,9 +1069,11 @@ class Studio:
                 self.status.set_tooltip_text(str(e))
             else:
                 self.canvas.update(result)
-                self.commit.set_sensitive(True)
+                self.commit.set_sensitive(not self.pending)
                 self.status.set_text(
-                    "分屏 · 拖动分隔线" if self.canvas.compare else "本地预览  ·  保存时按原图重算"
+                    "减双下巴  ·  单项预览" if self.jaw_editing
+                    else "分屏 · 拖动分隔线" if self.canvas.compare
+                    else "本地预览  ·  保存时按原图重算"
                 )
         if self.pending and not self.timer:
             self.start()

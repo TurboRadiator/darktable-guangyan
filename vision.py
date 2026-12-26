@@ -174,7 +174,7 @@ class Detector:
         for f in faces:
             self._recover_face(rgb, f, parts)
         faces.sort(key=lambda f: f[1, 0])
-        return Analysis([f / np.float32([w, h]) for f in faces], poses, parts)
+        return Analysis([f / np.float32([w, h]) for f in faces], poses, parts, (w, h))
 
     def _recover_face(self, rgb, face, parts):
         """Re-segment missing facial skin on a head crop, only inside the mesh."""
@@ -200,20 +200,30 @@ class Detector:
 
 
 class Analysis:
-    def __init__(self, faces, poses, parts):
+    def __init__(self, faces, poses, parts, size=None):
         self.faces, self.poses, self.parts = faces, poses, parts
+        # Pick once, so preview rounding cannot change which person is largest.
+        self.size = np.float32(parts.shape[1::-1] if size is None else size)
+        self.largest = max(
+            range(len(faces)),
+            key=lambda i: np.linalg.norm((faces[i][10] - faces[i][152]) * self.size),
+            default=None,
+        )
+
+    def face_indices(self, target=0):
+        """Stable zero-based indices for rendering and image-local corrections."""
+        if not target:
+            return range(len(self.faces))
+        if target == -1:
+            return () if self.largest is None else (self.largest,)
+        return (target - 1,) if 1 <= target <= len(self.faces) else ()
 
     def for_image(self, rgb, target=0):
         h, w = rgb.shape[:2]
-        fs = [f * np.float32([w, h]) for f in self.faces]
+        fs = [self.faces[i] * np.float32([w, h]) for i in self.face_indices(target)]
         ps = [a * np.float32([w, h, 1, 1]) for a in self.poses]
         # 0 = all, -1 = largest face, 1..n = left to right.
-        if target and fs:
-            fs = (
-                [max(fs, key=lambda f: np.linalg.norm(f[10] - f[152]))]
-                if target == -1
-                else fs[target - 1 : target]
-            )
+        if target:
             if fs and ps:
                 f = fs[0]
                 a = min(ps, key=lambda p: np.linalg.norm(f[1] - p[0, :2]))
@@ -224,6 +234,4 @@ class Analysis:
                 )
             else:
                 ps = []
-        elif target and not fs:
-            ps = []
         return fs, ps, cv.resize(self.parts, (w, h), interpolation=cv.INTER_NEAREST)

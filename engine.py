@@ -184,9 +184,66 @@ def brush(frame, original, strokes):
     return out
 
 
+def jaw_lines(analysis, settings, *, automatic=False):
+    """Image-normalized contours keyed by original face number, even in single-face mode."""
+    edits = {} if automatic else settings.get("jaw_points", {})
+    lines = {}
+    for i in analysis.face_indices(settings.get("target", 0)):
+        key = str(i + 1)
+        if key in edits:
+            lines[key] = edits[key]
+        else:
+            detected = geometry.automatic_jaw(analysis.faces[i] * analysis.size)
+            lines[key] = (detected / analysis.size).tolist()
+    return lines
+
+
+def move_anchor(face, size, line, index, uv):
+    """Keep nodes ordered along the eye axis, including on tilted portraits.
+
+    Limit sideways travel to the next original node and the current neighbor.
+    This leaves room to reset any one node independently of the others.
+    """
+    size = np.asarray(size, dtype=float)
+    points = geometry.automatic_jaw(face * size)
+    axis = (face[263] - face[33]) * size
+    axis /= max(1e-8, np.linalg.norm(axis))
+    origin = points[index]
+    delta = np.asarray(uv) * size - origin
+    limit = 0.15 * max(
+        np.linalg.norm((face[454] - face[234]) * size),
+        0.73 * np.linalg.norm((face[10] - face[152]) * size),
+    )
+    delta *= min(1.0, limit / max(np.linalg.norm(delta), 1e-8))
+    for side in (-1, 1):
+        j = index + side
+        if not 0 <= j < len(points):
+            continue
+        normal = axis * side
+        gap = (points[j] - origin) @ normal
+        current = (line[j] * size - origin) @ normal
+        allowed = max(0, min(gap * 0.85, current - gap * 0.10))
+        delta -= normal * max(0, delta @ normal - allowed)
+    return np.clip((origin + delta) / size, 0, 1).tolist()
+
+
 def render(rgb, analysis, settings):
     p = dict(settings)
-    faces, poses, p["_parts"] = analysis.for_image(rgb, p.get("target", 0))
+    target = p.get("target", 0)
+    faces, poses, p["_parts"] = analysis.for_image(rgb, target)
+    edits = p.pop("jaw_points", None)
+    p.pop("_jaws", None)
+    if isinstance(edits, dict) and edits and p.get("double_chin"):
+        size = np.float32(rgb.shape[1::-1])
+        p["_jaws"] = []
+        for i in analysis.face_indices(target):
+            line = edits.get(str(i + 1))
+            try:
+                nodes = np.asarray(line, dtype="f")
+            except (TypeError, ValueError):
+                nodes = None
+            valid = nodes is not None and nodes.shape == (len(geometry.JAW_IDS), 2)
+            p["_jaws"].append(nodes * size if valid else None)
     rgb = calibration.apply(rgb, p.pop("_input_fit", None), p.get("input_mode"))
     image = layout.prepare(rgb, p)
     image = skin.apply(image, faces, poses, p)

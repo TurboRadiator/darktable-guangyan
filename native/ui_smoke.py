@@ -1,6 +1,8 @@
 """Start the real GTK editor on a synthetic gradient, without touching a catalog."""
 
 from pathlib import Path
+from types import SimpleNamespace
+import json
 import tempfile
 import sys
 import traceback
@@ -16,11 +18,51 @@ else:
 from gy_locale import configure_locale
 
 configure_locale()
-from studio import Gtk, GLib, Studio
+from studio import Gtk, GLib, Gdk, Studio
+import geometry
 import profiles
 import numpy as np
 from vision import Analysis
 import gy_log
+
+
+def check_jaw_editor(s):
+    s.nav["面部重塑"].set_active(True)
+    s.jaw_toggle.clicked()
+    c = s.canvas
+    c.focus_jaws()
+    original = c.jaws["1"]
+    assert len(original) == 13
+    x, y, w, h = c.area(c.photo)
+    u, v = original[5]
+
+    def event(dy):
+        return SimpleNamespace(x=x + u * w, y=y + (v + dy) * h, button=1)
+
+    count = len(s.history)
+    c.press(c, event(0))
+    for offset in (0.01, 0.02, 0.03):
+        c.move(c, event(offset))
+    c.release(c, event(0.03))
+    assert len(s.history) == count + 1 and c.jaws["1"][5][1] > v + 0.029
+    s.undo()
+    assert c.jaws["1"] == original and "jaw_points" not in s.params
+    s.redo()
+    s.save_style()
+    assert "jaw_points" not in json.loads(s.prefs.read_text(encoding="utf-8"))
+    double = event(0.03)
+    double.type = Gdk.EventType.DOUBLE_BUTTON_PRESS
+    c.press(c, double)
+    c.release(c, double)
+    assert c.jaws["1"] == original
+    s.undo()
+    assert s.jaw_reset.get_sensitive()
+    s.jaw_reset.clicked()
+    assert c.jaws["1"] == original and s.params["double_chin"] == 70
+    s.jaw_toggle.clicked()
+    assert not c.jaws
+    c.fit()
+    print("Jaw handles, zoom, drag, undo, redo, preset privacy and both resets passed.")
 
 
 def smoke(config):
@@ -31,8 +73,15 @@ def smoke(config):
     gy_log.event("editor", "begin")
     y, x = np.mgrid[0:256, 0:384]
     frame = np.stack([x * 159, y * 257, (x + y) * 95], axis=-1).astype("u2")
-    empty = Analysis([], [], np.zeros(x.shape, "u1"))
-    s = Studio(frame, empty, 1, config / "prefs.json", "CANON / EOS 5D")
+    face = np.full((478, 2), 0.5, "f")
+    face[[10, 17, 33, 263, 234, 454]] = [
+        [0.5, 0.1], [0.5, 0.6], [0.4, 0.4], [0.6, 0.4], [0.3, 0.45], [0.7, 0.45]
+    ]
+    u = np.linspace(-0.2, 0.2, 13)
+    face[geometry.JAW_IDS] = np.column_stack((0.5 + u, 0.78 - 3 * u ** 2))
+    analysis = Analysis([face], [], np.full(x.shape, 3, "u1"))
+    s = Studio(frame, analysis, 1, config / "prefs.json", "CANON / EOS 5D")
+    s.replace({"double_chin": 70})
     failures = []
 
     def on_error(*info):
@@ -43,6 +92,7 @@ def smoke(config):
     sys.excepthook = on_error
 
     def exercise():
+        check_jaw_editor(s)
         s.nav["输入标定"].set_active(True)
         assert s.fit and s.fit["chart"]["after"] < s.fit["before"]
         s.replace({"input_mode": "chroma"})

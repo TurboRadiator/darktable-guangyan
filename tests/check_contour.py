@@ -18,8 +18,9 @@ else:
 import cv2 as cv
 import numpy as np
 
+import engine
 import geometry
-from vision import Detector
+from vision import Analysis, Detector
 
 
 JAW = [172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397]
@@ -79,19 +80,52 @@ def measure_fold(angle, occluded=False):
         max_drift = max(max_drift, drift_px)
         line = cv.remap(frame, xy, None, cv.INTER_LINEAR).astype("f")
         moved = (line[..., 0] / line[..., 1] - 1) * 30000 / 65000 - jaw[:, None]
-        assert np.all(np.diff(moved, axis=1) > 0), "Folded or reversed warp"
+        step = np.diff(moved, axis=1) * scale
+        assert step.min() > 0, "Folded or reversed warp"
+        # A steep rise previously sampled about five source pixels per output
+        # pixel and left a knife edge, even though no landmark had moved.
+        assert step.max() < 2.7, (angle, level, "abrupt compression", step.max())
         widths.append([np.interp(0.08, positions, axis) for positions in moved])
     widths = np.array(widths)
     assert np.all(np.diff(widths[:, 1]) < 0), widths
     if not occluded:
         assert np.all(np.abs(widths[:, 0] - widths[:, 2]) < 0.003), widths
         assert np.all(widths[-1] < 0.85 * widths[0]), widths
+        auto = geometry.automatic_jaw(landmarks)
+        assert np.allclose(auto, landmarks[JAW])
+
+        def custom(points, **options):
+            params = dict(_parts=mask, _jaws=[points], **options)
+            return geometry.apply(ramp, [landmarks], [], params)
+
+        assert np.array_equal(frame, custom(auto, double_chin=100))
+        assert np.array_equal(frame, custom(auto[:-1], double_chin=100))
+        for i, shift in ((5, -0.07), (6, 0.07), (7, -0.07)):
+            # A user can deliberately tuck the boundary into a concavity or
+            # shield more skin. The exact polyline must be honored either way.
+            manual = auto.copy()
+            manual[i] += axes[1] * (shift * scale)
+            adjusted = custom(manual, double_chin=100)
+            contour = face[JAW, 1].copy()
+            contour[i] += shift
+            new_lock = dy <= np.interp(dx, u, contour)
+            assert not changed(adjusted, ramp)[new_lock | exterior].any()
+            assert changed(adjusted, frame)[new_lock != above_jaw].any()
+            assert np.array_equal(custom(manual, double_chin=0), ramp)
+        assert np.array_equal(custom(manual, chin=45), custom(None, chin=45))
+        assert np.array_equal(geometry.automatic_jaw(landmarks), auto)
     else:
         assert widths[-1, 1] < 0.95 * widths[0, 1], widths
         # One inward detection error must not notch the original jaw.
         misplaced = landmarks.copy()
         misplaced[377] -= axes[1] * (0.04 * scale)
         err = geometry.apply(ramp, [misplaced], [], dict(double_chin=100, _parts=mask))
+        shown = geometry.automatic_jaw(misplaced)
+        assert np.linalg.norm(shown[7] - misplaced[377]) > 0.035 * scale
+        copied = geometry.apply(
+            ramp, [misplaced], [], dict(double_chin=100, _parts=mask, _jaws=[shown])
+        )
+        assert np.array_equal(err, copied)
         assert np.array_equal(err[above_jaw], ramp[above_jaw])
         assert np.any(err[neck] != ramp[neck])
     # Uniform skin must not acquire a painted stripe. A covered neck must
@@ -109,8 +143,46 @@ def measure_fold(angle, occluded=False):
     return widths
 
 
+def check_selection():
+    """A correction must follow the person across target and resolution changes."""
+    shape = np.zeros((478, 2), "f")
+    shape[[10, 17, 33, 263, 234, 454]] = [
+        [0, -1.2], [0, -0.2], [-0.25, -0.7], [0.25, -0.7], [-0.5, -0.6], [0.5, -0.6]
+    ]
+    x = np.linspace(-0.4, 0.4, len(JAW))
+    shape[JAW] = np.column_stack([x, -1.3 * x * x])
+    size = np.float32([480, 300])
+    faces = [(shape * s + np.float32([cx, 210])) / size for s, cx in [(116, 100), (160, 360)]]
+    analysis = Analysis(faces, [], np.full((300, 480), 3, "u1"))
+    lines = engine.jaw_lines(analysis, {})
+    assert list(lines) == ["1", "2"] and list(engine.jaw_lines(analysis, {"target": -1})) == ["2"]
+    line = lines["2"]
+    extreme = engine.move_anchor(faces[1], size, line, 5, [2, -2])
+    assert line[4][0] < extreme[0] < line[6][0] and 0 <= extreme[1] <= 1
+    line[5] = engine.move_anchor(faces[1], size, line, 5, line[5] + np.float32([0, -0.035]))
+    params = dict(double_chin=90, jaw_points={"2": line})
+    for scale in (1, 2):
+        y, x = np.indices((300 * scale, 480 * scale))
+        ramp = np.dstack((x * 52, y * 96, y * 70 + 5000)).astype("u2")
+        auto = engine.render(ramp, analysis, dict(double_chin=90))
+        manual = engine.render(ramp, analysis, params)
+        delta = changed(auto, manual)
+        assert delta.any() and not delta[:, :240 * scale].any()
+        assert np.array_equal(
+            engine.render(ramp, analysis, dict(params, target=1)),
+            engine.render(ramp, analysis, dict(double_chin=90, target=1)),
+        )
+        for target in (-1, 2):
+            single = engine.render(ramp, analysis, dict(params, target=target))
+            assert np.array_equal(single[:, 240 * scale:], manual[:, 240 * scale:])
+            assert np.array_equal(single[:, :240 * scale], ramp[:, :240 * scale])
+    assert engine.jaw_lines(analysis, {})["2"] != line
+    print("Manual contours stayed with their faces at both resolutions.")
+
+
 def main(samples):
     cv.setNumThreads(3)
+    check_selection()
     front = measure_fold(0)
     for angle in (-20, 20):
         assert np.allclose(measure_fold(angle), front, atol=0.003)
