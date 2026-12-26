@@ -1,13 +1,19 @@
 """Test double-chin compression and background locking on portrait.jpg.
 
-No photos or analysis caches are written. Pass the samples directory.
+Pass the samples directory or --synthetic for the photo-free geometry tests.
 """
 
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "lib")]
+sys.path.insert(0, str(ROOT))
+if sys.platform in ("win32", "darwin"):
+    from native.runtime import prepare_environment
+
+    prepare_environment()
+else:
+    sys.path.insert(1, str(ROOT / "lib"))
 
 import cv2 as cv
 import numpy as np
@@ -20,8 +26,61 @@ def changed(a, b):
     return np.any(a != b, axis=2)
 
 
+def measure_fold(angle):
+    """Track positions in a local jaw frame, independently of any illumination gain."""
+    rad = np.deg2rad(angle)
+    axes = np.float32([[np.cos(rad), np.sin(rad)], [-np.sin(rad), np.cos(rad)]])
+    center, scale = np.float32([220, 315]), 256
+    face = np.zeros((478, 2), "f")
+    face[[10, 17, 234, 454, 33, 263]] = [
+        [0, -1.23], [0, -0.19], [-0.5, -0.6], [0.5, -0.6], [-0.25, -0.68], [0.25, -0.68]
+    ]
+    edge = [172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397]
+    u = np.linspace(-0.4, 0.4, len(edge))
+    face[edge] = np.column_stack([u, -1.3 * u * u])
+    landmarks = center + (face * scale) @ axes
+    y, x = np.indices((490, 490), dtype="f")
+    dx, dy = np.moveaxis((np.stack((x, y), axis=-1) - center) @ axes.T / scale, -1, 0)
+    mask = np.where(dy <= 0.25, np.where(dy > 0, 2, 3), 4).astype("u1")
+    mask[abs(dx) > 0.35] = 1
+    mask[abs(dx) > 0.40] = 0
+    fixed = (dy < -0.17) | ~np.isin(mask, [2, 3])
+    # R/G records source position. Relighting alone cannot pass this test.
+    ramp = np.full((*dx.shape, 3), 30000, dtype=np.uint16)
+    ramp[..., 0] = np.clip(30000 + dy * 65000, 0, 65535)
+    axis = np.arange(-32, 53, dtype="f") / scale
+    xy = (center + np.outer(axis * scale, axes[1]))[None]
+    widths = []
+    for level in (0, 25, 50, 75, 100):
+        frame = geometry.apply(ramp, [landmarks], [], dict(double_chin=level, _parts=mask))
+        assert frame.dtype == np.uint16 and np.array_equal(frame[fixed], ramp[fixed])
+        line = cv.remap(frame, xy, None, cv.INTER_LINEAR)[0].astype("f")
+        moved = (line[:, 0] / line[:, 1] - 1) * 30000 / 65000
+        assert np.all(np.diff(moved) > 0), "Folded or reversed warp"
+        top, tip, bottom = np.interp([-0.022, 0, 0.052], moved, axis)
+        widths.append(bottom - top)
+    assert np.all(np.diff(widths) < 0)
+    assert 0.35 < widths[-1] / widths[0] < 0.70
+    assert 0.01 < -tip < 0.045 and top < -0.03, "Must reach just above the mesh"
+    # Uniform skin must not acquire a painted stripe. A covered neck must
+    # not cause movement of the visible face above it.
+    flat = np.full_like(ramp, 30000)
+    even = geometry.apply(flat, [landmarks], [], dict(double_chin=100, _parts=mask))
+    assert np.array_equal(even, flat)
+    scarf = np.where(dy > -0.07, 4, mask).astype("u1")
+    covered = geometry.apply(ramp, [landmarks], [], dict(double_chin=100, _parts=scarf))
+    assert np.array_equal(covered, ramp)
+    print(f"Jaw at {angle} degrees, fold widths (face units): {np.round(widths, 4)}")
+    return widths
+
+
 def main(samples):
     cv.setNumThreads(3)
+    front = measure_fold(0)
+    for angle in (-20, 20):
+        assert np.allclose(measure_fold(angle), front, atol=0.003)
+    if samples is None:
+        return
     img = cv.cvtColor(cv.imread(str(samples / "portrait.jpg")), cv.COLOR_BGR2RGB)
     detector = Detector()
     try:
@@ -64,18 +123,18 @@ def main(samples):
     x, y = np.rint(faces[0][152]).astype(int)
     mouth = int(faces[0][17, 1])
     assert not contour[:mouth].any()
-    assert not contour[y - 1 : y + 1, x - 1 : x + 2].any()
-    # With a downward-increasing ramp, compression below the stationary chin
-    # should sample from farther down. The collar must not move.
+    assert contour[y - 1 : y + 1, x - 1 : x + 2].any()
+    assert not contour[~np.isin(mask, [2, 3])].any()
+    # The upper neck should sample from farther down. The collar must not move.
     ramp = np.empty_like(img)
     ramp[:] = np.clip(np.arange(len(img))[:, None, None] - y + 120, 0, 255)
     compressed = edit(ramp, double_chin=100)
     neck = np.s_[y + 3 : y + 16, x - 3 : x + 4]
     assert compressed[neck].mean() > ramp[neck].mean()
     assert np.array_equal(compressed[mask == 4], ramp[mask == 4])
-    print(f"Double chin: {contour.sum()} changed pixels; neck compressed, chin tip fixed")
+    print(f"Double chin: {contour.sum()} changed pixels, upper neck compressed, collar fixed")
     assert np.array_equal(original, img) and np.array_equal(old_labels, mask)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(None if sys.argv[1] == "--synthetic" else Path(sys.argv[1]))

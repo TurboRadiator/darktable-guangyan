@@ -206,51 +206,82 @@ class _Flow:
         self.v -= c * v
 
     def under_chin(self, img, q, amount):
-        """Compress the visible skin BELOW the jawline, leaving the chin fixed."""
+        """Tighten the lower jaw and compress the fold into a single shadow."""
         if not amount:
             return
         edge = q[[172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397]]
         edge = edge[np.argsort(edge[:, 0])]
-        radius = min(q[152, 0] - edge[0, 0], edge[-1, 0] - q[152, 0])
-        if radius < 0.085:  # no reliable underside in a near-profile view
-            return
         across = self.x - q[152, 0]
+        left, right = q[152, 0] - edge[0, 0], edge[-1, 0] - q[152, 0]
+        if min(left, right) < 0.085:
+            return
         depth = self.y - np.interp(self.x, edge[:, 0], edge[:, 1]).astype("f")
-        # The fold is compressed in its upper third. Displacement returns to
-        # zero gradually toward the neck, and completely before the collar.
-        weight = _smooth(1 - (across / radius) ** 2)
-        weight *= _smooth(depth / 0.105) * _smooth((0.275 - depth) / 0.16) * amount
+        span = np.where(across < 0, left, right)
+        # Less of the neck is visible in three-quarter views. Avoid tugging
+        # on a foreshortened silhouette where it meets the background.
+        amount *= _smooth((min(left, right) / max(left, right) - 0.30) / 0.50)
+        weight = _smooth((1 - np.abs(across) / span) / 0.55)
+        # Keep the rise inside the chin even with a short chin or an open mouth.
+        weight *= _smooth((self.y - q[17, 1] - 0.022) / 0.070)
+        weight *= _smooth((0.275 - depth) / 0.20) * amount
+        # Ease out on cropped edges as well as clothing, hair and background.
         size = (self.w, self.h)
         if self.parts is not None:
             labels = cv2.resize(self.parts, size, interpolation=cv2.INTER_NEAREST)
             skin = ((labels == 2) | (labels == 3)).astype(np.uint8)
-            inside = cv2.distanceTransform(skin, cv2.DIST_L2, 3)
-            weight *= _smooth(inside * min(self.mx, self.my) / (0.055 * self.scale))
+            # Do not pull chin skin up when a scarf covers the entire fold.
+            below = (np.abs(across) < 0.19) & (depth > 0.010) & (depth < 0.100)
+            visible = skin[below]
+            if not visible.size:
+                return
+            weight *= _smooth((float(visible.mean()) - 0.14) / 0.46)
         else:
-            skin = np.ones_like(weight)
+            skin = np.ones_like(weight, dtype=np.uint8)
+        border = cv2.copyMakeBorder(skin, 1, 1, 1, 1, cv2.BORDER_CONSTANT)
+        inside = cv2.distanceTransform(border, cv2.DIST_L2, 5)[1:-1, 1:-1]
+        distance = (inside - 0.8) * min(self.mx, self.my) / self.scale
+        weight *= _smooth(distance / 0.059)
         if not np.any(weight):
             return
-        self.u -= 0.08 * across * weight
-        self.v -= 0.045 * weight
-        # Dodge only a darker local crease. Estimate light from skin samples
-        # on two scales to avoid bleeding a bright collar into the neck.
+
+        def blur(values, width):
+            sigma = max(0.65, width * self.scale / self.mx)
+            return cv2.GaussianBlur(values, (0, 0), sigma)
+
+        # The visible jaw edge often lies above the mesh. Start on its facial
+        # side, lift the fold more than the tip, then ease out on the neck.
+        # Smooth the velocity before reapplying the lip and silhouette limits.
+        lift = weight * _smooth((depth + 0.048) / 0.117) * _smooth(distance / 0.145)
+        feather = _smooth(distance / 0.073)
+        feather *= _smooth((self.y - q[17, 1] - 0.016) / 0.06)
+        pull = blur(lift, 0.037) * feather
+        self.u -= 0.07 * across * pull
+        self.v -= 0.103 * pull
+
         l, t, r, b = self.rect
         gray = cv2.cvtColor(
             cv2.resize(img[t:b, l:r], size, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY
         ).astype("f")
-        gain = 257.0 if img.dtype == np.uint16 else 1.0
-        gray /= gain
+        gray /= 257.0 if img.dtype == np.uint16 else 1.0
         skin = skin.astype("f")
 
-        def local_mean(width):
-            sigma = max(0.65, width * self.scale / self.mx)
-            total = cv2.GaussianBlur(gray * skin, (0, 0), sigma)
-            return total / np.maximum(0.001, cv2.GaussianBlur(skin, (0, 0), sigma))
+        def local_mean(width, samples):
+            return blur(gray * samples, width) / np.maximum(0.001, blur(samples, width))
 
-        crease = np.clip(local_mean(0.048) - local_mean(0.012), 0, 25)
-        self.light = (0.50 * gain) * crease * weight * _smooth((gray - 15) / 45)
+        # Even out the second band of light and shade. Reconstruct the neck
+        # illumination from skin below the fold. Retain a contact shadow only
+        # when there is actual light falloff between the chin and the neck.
+        neck = skin * _smooth((depth - 0.013) / 0.034)
+        base = local_mean(0.062, neck)
+        jaw = local_mean(0.05, skin * _smooth((-depth - 0.012) / 0.045))
+        fine = local_mean(0.0040, skin)
+        fold = weight * _smooth((depth + 0.012) / 0.017) * _smooth((0.173 - depth) / 0.074)
+        shade = 0.12 * _smooth((jaw - base) / 45) * _smooth((0.090 - depth) / 0.080)
+        delta = (base * (1 - shade) - fine) / np.maximum(30, fine)
+        contrast = _smooth((0.65 - np.abs(delta)) / 0.35)
+        self.light = np.clip(delta, -0.30, 0.30) * fold * _smooth((fine - 12) / 32) * contrast
 
-    def commit(self, img, protect_bg):
+    def commit(self, img, protect_bg, chin_only=False):
         """Exponentiate the velocity and inverse-warp just the ROI in strips."""
         if not (np.any(self.u) or np.any(self.v)):
             return img
@@ -317,18 +348,26 @@ class _Flow:
             field[:, :, 1] += row
             warped = cv2.remap(src, field, None, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
             if self.light is not None:
-                # Sample the correction in source coordinates. The correction
-                # stays float32 in native code units until the final addition.
+                # Sample the illumination gain in source coordinates so it
+                # follows the fold even with other face controls enabled.
                 coords = (field + 0.5) / np.float32([self.mx, self.my]) - 0.5
                 light = cv2.remap(self.light, coords, None, cv2.INTER_LINEAR)
                 if self.parts is not None:
                     codes = cv2.remap(self.parts, field, None, cv2.INTER_NEAREST)
-                    light[(codes != 2) & (codes != 3)] = 0
-                lift = np.rint(light).astype(src.dtype)
+                    excluded = (codes != 2) & (codes != 3)
+                    if chin_only:
+                        # Keep non-skin pixels exact even at full resolution, where
+                        # interpolation of the small flow grid can cross a label edge.
+                        here = self.parts[j:last]
+                        excluded |= (here != 2) & (here != 3)
+                        cv2.copyTo(src[j:last], excluded.view("uint8"), warped)
+                    light[excluded] = 0
+                gain = 1.0 + light
+                dtype = cv2.CV_16U if src.dtype == np.uint16 else cv2.CV_8U
                 for ch in range(3):
-                    warped[..., ch] = cv2.add(warped[..., ch], lift)
-                del coords, light, lift
-            if self.parts is not None and protect_bg:
+                    warped[..., ch] = cv2.multiply(warped[..., ch], gain, dtype=dtype)
+                del coords, light, gain
+            if self.parts is not None and protect_bg and not chin_only:
                 _lock_background(src, warped, self.parts, field, j, self.scale)
             pending.append((j, last, warped))
             while pending and (last == rh or pending[0][1] <= last - margin):
@@ -463,7 +502,8 @@ def _face(img, f, a, parts):
     )
     brush(q[0], 0.16, 0.064, dy=-0.017 * a["upper_lip"])
     brush(q[17], 0.16, 0.064, dy=0.017 * a["lower_lip"])
-    flow.commit(img, a["protect_bg"])
+    chin_only = a["double_chin"] and not any(a[k] for k in FACE_KEYS if k != "double_chin")
+    flow.commit(img, a["protect_bg"], chin_only)
 
 
 def _body(img, pose, a, parts):

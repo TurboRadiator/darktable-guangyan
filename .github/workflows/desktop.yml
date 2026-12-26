@@ -10,6 +10,7 @@ on:
       - 'sources.json'
       - 'tests/check_platform.py'
       - 'tests/check_calibration.py'
+      - 'tests/check_contour.py'
       - 'color_data/**'
       - '.github/workflows/desktop.yml'
 concurrency:
