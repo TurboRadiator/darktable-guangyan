@@ -71,8 +71,16 @@ def check_jaw_editor(s):
     edits = s.params["jaw_points"]
     control("完整预览").clicked()
     assert s.jaw_full and not c.jaws and not s.jaw_focus.get_sensitive()
+    control("仅淡化重影").clicked()
+    assert s.jaw_full and not c.jaws and s.params["jaw_tone_only"]
+    assert s.params["double_chin"] == 35 and s.params["chin_fat"] == 65
+    s.save_style()
+    saved = json.loads(s.prefs.read_text(encoding="utf-8"))
+    assert saved["jaw_tone_only"] and "jaw_points" not in saved
     control("完整预览").clicked()
     assert c.jaws == edits and s.jaw_focus.get_sensitive()
+    s.undo()
+    assert not control("仅淡化重影").get_active() and c.jaws == edits
     s.undo()
     assert s.params["double_chin"] == 70 and not s.params.get("chin_fat")
     assert s.params["jaw_points"] == edits
@@ -80,8 +88,21 @@ def check_jaw_editor(s):
     assert c.jaws["1"] == original and s.params["double_chin"] == 70
     s.jaw_toggle.clicked()
     assert not c.jaws
+    s.replace({"smooth": 20})
+    control("仅淡化重影").clicked()
+    assert s.params == {"smooth": 20, "double_chin": 70, "jaw_tone_only": True}
+    s.undo()
+    assert s.params == {"smooth": 20} and not control("仅淡化重影").get_active()
+    s.redo()
+    assert control("仅淡化重影").get_active()
+    s.reset_group()
+    assert s.params == {"smooth": 20} and not control("仅淡化重影").get_active()
+    s.load_style()
+    assert control("仅淡化重影").get_active() and s.params == saved
+    control("仅淡化重影").clicked()
+    assert s.params == {"double_chin": 35, "chin_fat": 65}
     c.fit()
-    print("Jaw handles, zoom, drag, undo, redo, preset privacy and both resets passed.")
+    print("Jaw handles, tone-only mode, zoom, drag, undo, redo, preset privacy and resets passed.")
 
 
 def smoke(config):

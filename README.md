@@ -16,19 +16,18 @@ Guangyan brings offline portrait editing and batch processing to darktable. The 
 
 ## 下颌线微调
 
-**v0.5.5 · 侧光下的下颌线**　「减双下巴」和「去除赘肉」现在沿 13 个锚点分段判断明暗。出现第二道亮边的地方会参考下方肤色淡化亮边，只有自然阴影的地方会减轻提亮和收紧。镜像照片同样适用。
+**v0.5.6 · 保留下巴形状，淡化第二道亮边**
 
-| 看到了什么 | 先调哪一项 |
+| 想保留什么 | 操作 |
 | --- | --- |
-| 下颌下方有一道细折痕或亮带 | **减双下巴**，压缩靠近下颌的褶皱，让明暗过渡更柔和。 |
-| 折痕变淡了，下巴下面还有一圈隆起 | **去除赘肉**，收紧更宽的颏下区域，参考周围可见的颈部皮肤调整光影。默认值为 0。 |
-| 一侧有亮边，另一侧像被削平 | **先用自动锚点**，用「按住隐藏锚点」检查阴影过渡。如果亮边落在保护线靠脸一侧，把附近的点稍往脸侧移，刚好让亮边落在线下。 |
-| 两种情况都有 | 点「试用组合」，从 **减双下巴 35、去除赘肉 65** 开始微调。其他调节保持原值。 |
+| 保留原来的下巴和颈部形状 | 点 **一键预设 → 下颌去重影**。强度 80，只压低下颌下方的第二道亮带。它会替换当前效果配方，保留选脸、手动锚点和画笔。 |
+| 保留已经调好的参数 | 进入 **面部重塑**，勾选 **仅淡化重影**。两项强度取较大值。其他塑形仍然生效，可在「完整预览」检查。 |
+| 同时收紧下颌下方的褶皱和隆起 | 取消勾选「仅淡化重影」。**减双下巴**处理较窄的褶皱，**去除赘肉**收紧较宽的区域。「试用组合」将两项设为 35 和 65。 |
 
-![拖动下颌线上的锚点，分别设置减双下巴和去除赘肉的强度](docs/jaw-guide.svg)
+![下颌去重影预设，减双下巴 80，去除赘肉 0，勾选仅淡化重影](docs/jaw-guide.svg)
 
 1. **找到下颌。** 打开工作台，点「面部重塑」→「编辑下颌线」→「定位下颌」。合影可以先从右上角选定一个人。
-2. **贴合轮廓。** 让中央金点对准下巴尖，沿下颌与颈部的交界排好两侧的点。某一侧收紧过多时，把那一侧的相邻两点稍往颈部移。
+2. **贴合轮廓。** 让中央金点对准下巴尖，沿下颌与颈部的交界排好两侧的点。如果亮边被保护线挡住，先重置锚点，再只移动附近的点，让亮边落在颈部一侧。
 3. **检查局部。** 拖动锚点和滑杆时，画面会连续更新。用「按住隐藏锚点」检查边缘，按住空格看原图。
 4. **检查全图。** 勾选「完整预览」后，磨皮、瘦脸、调色和构图一起显示，两项强度仍可调。取消勾选可继续拖动锚点。点「完成编辑」或按 `Esc` 返回面部重塑。保存时会应用全部调节，照片不含辅助线和圆点。
 
@@ -38,7 +37,7 @@ Guangyan brings offline portrait editing and batch processing to darktable. The 
 | 还原整条线 | 点「重置锚点」恢复当前所选人物的自动轮廓，保留两项强度。 |
 | 只改褶皱强度 | 点「减双下巴 70」保留去除赘肉和其他设置。选用「一键预设」中的「下颌清晰」会替换原来整套效果参数。 |
 
-> 编辑锚点时默认只预览下颌两项，以便在裁剪和形变前校准位置。手动锚点只在当前照片的本次编辑中有效。保存配方与批量处理只沿用强度，下一张重新识别下颌线。
+> 编辑锚点时默认只预览下颌两项，以便在裁剪和形变前校准位置。手动锚点只在当前照片的本次编辑中有效。保存配方与批量处理会沿用模式和强度，下一张重新识别下颌线。
 
 ## 安装
 
@@ -233,9 +232,11 @@ python3 install.py --verify
 
 ### Fine-tune the jawline
 
+Use **一键预设 → 下颌去重影** to soften a second highlight without reshaping the chin. This preset replaces the current effects. To keep them, enable **仅淡化重影** in **面部重塑**. The stronger of the two sliders sets the intensity. Other active face and body tools can still reshape the image.
+
 Open **面部重塑 → 编辑下颌线**. Choose **定位下颌** to zoom in. Drag the 13 points along the jaw, keeping the center point at the chin tip. Double-click to reset one point or use **重置锚点** to reset the selected faces.
 
-**减双下巴** targets the narrow crease. **去除赘肉** reduces broader fullness under the chin. Both adapt to local lighting along the jaw, reducing a second highlight while preserving broad natural shadows. Click **试用组合** to start at 35 and 65. Hold **按住隐藏锚点** to hide the guide. Check **完整预览** to see all edits together while adjusting both sliders. Uncheck it to move the anchors again. Press `Esc` to finish.
+**减双下巴** targets the narrow crease. **去除赘肉** reduces broader fullness under the chin. Both adapt to local lighting along the jaw, reducing a second highlight while preserving broad natural shadows. For compression, uncheck **仅淡化重影** and click **试用组合** to start at 35 and 65. Hold **按住隐藏锚点** to hide the guide. Check **完整预览** to see all edits together while adjusting both sliders. Uncheck it to move the anchors again. Press `Esc` to finish.
 
 ### Batch editing and calibration
 

@@ -76,6 +76,62 @@ def check_asymmetric_light(landmarks, mask, dx, depth, shade_values):
             assert error < np.ptp(shadow) / 5, (side, opts, "shadow flattened", error)
 
 
+def check_shadow_texture(landmarks, mask, dx, depth):
+    """Weak ripples must not relight an entire shadow or erase fine skin detail."""
+
+    def render(light):
+        rgb = np.rint(light[..., None] * np.float32([1.37, 0.88, 0.66]) * 257).astype("u2")
+        out = geometry.apply(rgb, [landmarks], [], dict(_parts=mask, double_chin=35, chin_fat=65))
+        return cv.cvtColor(out, cv.COLOR_RGB2GRAY).astype("f") / 257
+
+    # A smooth shadow has a ripple rising to just 2.56 gray levels on one
+    # side. It should not create a bright patch down the neck.
+    shadow = np.interp(depth, [-0.08, -0.012, 0.013, 0.067, 0.14, 0.24], [150, 128, 48, 48, 90, 93])
+    ripple = (1 + np.tanh(dx / 0.041)) * 1.28 * np.exp(-((depth - 0.038) / 0.008) ** 2)
+    diff = np.abs(render(shadow + ripple) - render(shadow))
+    neck = np.abs(dx) < 0.16
+    for low, high, limit in [(0.013, 0.080, 4), (0.080, 0.15, 2)]:
+        error = np.percentile(diff[neck & (depth > low) & (depth < high)], 95)
+        assert error < limit, ("weak ripple amplified", low, error)
+
+    # A real second ridge needs correction, but a small texture varying
+    # across the neck should survive the longitudinal displacement.
+    lit = np.interp(
+        depth, [-0.08, -0.02, 0.011, 0.022, 0.035, 0.125, 0.24], [155, 126, 48, 95, 50, 77, 89]
+    )
+    detail = 2 * np.sin(dx * (2 * np.pi * 256 / 6))
+    patch = neck & (depth > 0.035) & (depth < 0.060)
+    original = detail[patch]
+    retained = (render(lit + detail) - render(lit))[patch]
+    amplitude = np.dot(retained, original) / np.dot(original, original)
+    assert 0.60 < amplitude < 1.40, ("texture lost or amplified", amplitude)
+
+    # The preset darkens a reflection without borrowing skin from a
+    # different position. Encode both coordinates in the channel ratios,
+    # including a narrow asymmetrical ridge, and recover them after editing.
+    p = engine.PRESETS["下颌去重影"]
+    assert p["jaw_tone_only"] and p["double_chin"] == 80
+    brightness = 14000 + 14000 * np.exp(-((depth - 0.036) / 0.012) ** 2) * (dx < -0.02)
+    axes = np.stack([1 + dx, np.ones_like(dx), 1 + np.clip(depth, -0.5, 0.5)], axis=2)
+    src = np.rint(brightness[..., None] * np.clip(axes, 0.1, 2)).astype("u2")
+    out = geometry.apply(src, [landmarks], [], dict(_parts=mask, **p))
+    altered = changed(src, out)
+    assert np.all(out <= src) and np.any(src[neck] - out[neck] > 6000)
+    assert not altered[(depth <= 0) | (depth > 0.11) | (dx > 0.12)].any()
+    assert not altered[~np.isin(mask, [2, 3])].any()
+    before = src[altered].astype(float)
+    after = out[altered].astype(float)
+    drift = np.max(abs(before / before[:, 1:2] - after / after[:, 1:2])) * 256
+    assert drift < 0.08, ("tone-only moved a pixel", drift)
+    # Either slider can drive the same strength. Disabling both restores
+    # the exact source even when the checkbox stays on.
+    for opts in (dict(chin_fat=80), dict(chin_fat=55, double_chin=80)):
+        other = geometry.apply(src, [landmarks], [], dict(_parts=mask, jaw_tone_only=True, **opts))
+        assert np.array_equal(other, out)
+    assert np.array_equal(src, geometry.apply(src, [landmarks], [], dict(jaw_tone_only=True)))
+    assert np.array_equal(src, geometry.apply(src, [landmarks], [], dict(_parts=mask * 0, **p)))
+
+
 def measure_fold(angle, occluded=False):
     """Track the original jaw arc and neck positions in a tilted face frame."""
     rad = np.deg2rad(angle)
@@ -155,6 +211,7 @@ def measure_fold(angle, occluded=False):
     assert broad[1, 1] < legacy[-1][1, 1] - 0.005, (broad, legacy[-1])
     assert combined[1, 1] < broad[1, 1] and combined[1, 0] < broad[1, 0]
     if not occluded:
+        check_shadow_texture(landmarks, mask, dx, depth)
         for shade_values in ([80, 68, 43, 68, 77], [155, 110, 43, 68, 77]):
             check_asymmetric_light(landmarks, mask, dx, depth, shade_values)
         assert np.all(np.abs(widths[:, 0] - widths[:, 2]) < 0.003), widths

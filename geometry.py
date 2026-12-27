@@ -207,7 +207,6 @@ class _Flow:
         self.x, self.y = c * px + s * py, -s * px + c * py
         self.u, self.v = np.zeros_like(self.x), np.zeros_like(self.x)
         self.parts = None if parts is None else parts[t:b, l:r]
-        self.light = None
         self.relight = None
 
     def project(self, pts):
@@ -241,7 +240,7 @@ class _Flow:
         self.u += s * v
         self.v -= c * v
 
-    def under_chin(self, img, q, amount, edge, volume=0):
+    def under_chin(self, img, q, amount, edge, volume=0, tone_only=False):
         """Compress a crease and/or the wider submental pad in one inverse warp."""
         tip = edge[JAW_IDS.index(152), 0]
         edge = edge[np.argsort(edge[:, 0])]
@@ -283,6 +282,12 @@ class _Flow:
                 volume_weight *= visibility
         else:
             skin = np.ones_like(weight, dtype=np.uint8)
+        if strength <= 0:
+            return
+        # The same correction follows the original arc in both modes.
+        shadow = self._jaw_tones(img, edge, tip, strength, q[17, 1], tone_only)
+        if tone_only:
+            return
         border = cv2.copyMakeBorder(skin, 1, 1, 1, 1, cv2.BORDER_CONSTANT)
         inside = cv2.distanceTransform(border, cv2.DIST_L2, 5)[1:-1, 1:-1]
         distance = (inside - 0.8) * min(self.mx, self.my) / self.scale
@@ -317,66 +322,16 @@ class _Flow:
             lift = 0.132 * np.tanh(rise * 6.4) * available * free * _smooth(distance / 0.074)
             crease += volume * np.maximum(0, lift - 0.86 * crease)
 
-        l, t, r, b = self.rect
-        gray = cv2.cvtColor(
-            cv2.resize(img[t:b, l:r], size, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY
-        ).astype("f")
-        gray /= 257.0 if img.dtype == np.uint16 else 1.0
-        skin = skin.astype("f")
+        # Guard the original contact shadow on BOTH sides. The location
+        # of the reflection must never control how hard a side is pulled.
+        preserve = shadow * _smooth((0.20 - depth) / 0.125)
+        self.v -= crease * (1 - 0.97 * preserve)
 
-        def local_mean(width, samples):
-            return blur(gray * samples, width) / np.maximum(0.001, blur(samples, width))
-
-        # Even out the second band of light and shade. Reconstruct the neck
-        # illumination from skin below the fold. Retain a contact shadow only
-        # when there is actual light falloff between the chin and the neck.
-        neck = skin * _smooth((depth - 0.005) / 0.024)
-        base = local_mean(0.044, neck)
-        fine = local_mean(0.0025, skin)
-        fold = free * weight * _smooth((0.173 - depth) / 0.074)
-        jaw = local_mean(0.048, skin * _smooth((-depth - 0.012) / 0.045))
-        base *= 1 - 0.085 * _smooth((jaw - base) / 55) * _smooth((0.100 - depth) / 0.085)
-        delta = (base - fine) / np.maximum(30, fine)
-        # Suppress the bright second ridge close to the jaw, but introduce
-        # positive gain gradually to avoid outlining the darker side.
-        fold *= np.where(delta > 0, _smooth(safe / 0.054), 1.0)
-        contrast = _smooth((0.82 - np.abs(delta)) / 0.35)
-        self.light = np.clip(delta, -0.39, 0.30) * fold * _smooth((fine - 12) / 32) * contrast
-        if volume:
-            # Reconstruct the underlying illumination from the visible neck
-            # along the head axis. Exclude the bright pad itself and avoid
-            # transporting clothing, hair, or texture across the boundary.
-            support = skin * _smooth((depth - 0.057) / 0.050) * _smooth((0.22 - depth) / 0.065)
-            c, s = self.unit_x
-            y, x = np.indices(depth.shape, dtype="f")
-            step = np.maximum(0, 0.128 - depth) * self.scale
-            col, row = x - step * s / self.mx, y + step * c / self.my
-
-            def sample(values):
-                return cv2.remap(blur(values, 0.042), col, row, cv2.INTER_LINEAR)
-
-            reliability = sample(support)
-            below = sample(gray * support) / np.maximum(0.001, reliability)
-            reference = base + (below - base) * _smooth(reliability / 0.32)
-            contact = _smooth((jaw - reference) / 45) * _smooth((0.105 - depth) / 0.10)
-            target = reference * (1 - 0.24 * contact)
-            gain = (target - fine) / np.maximum(26, fine)
-            # Soften a bright roll close to the jaw, but avoid lightening
-            # the natural contact shadow as aggressively as its far side.
-            onset = _smooth(safe / np.where(gain > 0, np.float32(0.047), np.float32(0.011)))
-            mix = volume * volume_weight * onset * _smooth((0.20 - depth) / 0.09)
-            mix *= _smooth((fine - 10) / 24) * _smooth((1.1 - np.abs(gain)) / 0.45)
-            self.light += mix * (np.clip(gain, -0.53, 0.55) - self.light)
-
-        self.v -= crease * self._jaw_tones(img, edge, tip, strength, q[17, 1])
-
-    def _jaw_tones(self, img, edge, tip, strength, lip):
-        """Separate a narrow reflected highlight from a gradual neck shadow."""
-        # Sample in jaw coordinates. The first 1-2 coarse flow cells can
-        # straddle a bright fold, so read the actual source for this band.
-        pitch, zero = 320, 32  # samples per face width, index of the contour
+    def _jaw_tones(self, img, edge, tip, strength, lip, tone_only):
+        """Suppress a second highlight locally, without filling the chin shadow."""
+        pitch, zero = 320, 28  # samples per face width, index of the contour
         xs = np.linspace(edge[0, 0], edge[-1, 0], pitch + 1, dtype="f")
-        d = np.arange(-zero, 55, dtype="f")[:, None] / pitch
+        d = np.arange(-zero, 44, dtype="f")[:, None] / pitch
         ys = np.interp(xs, edge[:, 0], edge[:, 1]).astype("f") + d
         c, s = self.unit_x
         l, t, r, b = self.rect
@@ -394,66 +349,72 @@ class _Flow:
         def smooth_line(values, sigma):
             return cv2.GaussianBlur(values[None], (0, 1), sigma)[0]
 
-        def sample(start, stop, sigma):
-            sl = slice(zero + start, zero + stop)
-            count = smooth_line(skin[sl].mean(axis=0), sigma)
-            sums = smooth_line((rgb[sl] * skin[sl, :, None]).mean(axis=0), sigma)
-            return sums / np.maximum(count[:, None], 0.001), count
-
-        def lum(a):
-            return a @ np.float32([0.299, 0.587, 0.114])
-
-        jaw, valid = sample(-25, -6, 12)
-        neck, support = sample(28, 54, 13)
-        tone = cv2.GaussianBlur(lum(rgb) * skin, (0, 0), 2.8, sigmaY=1.0)
-        visibility = cv2.GaussianBlur(skin, (0, 0), 2.8, sigmaY=1.0)
-        tone /= np.maximum(0.001, visibility)
-        near = tone[zero : zero + 25]
-        # A crest must rise above a local low on BOTH sides. Fading the
-        # resulting response along the arc avoids seams at the midline.
-        floor = np.maximum(
-            np.minimum.accumulate(near, axis=0), np.minimum.accumulate(near[::-1], axis=0)[::-1]
-        )
-        view = _smooth((visibility[zero : zero + 25].min(axis=0) - 0.10) / 0.35)
-        peak = (near - floor).max(axis=0) * view
-        fall = (lum(jaw) - near.min(axis=0)) * view
-        confidence = _smooth(valid / 0.55) * _smooth(support / 0.27)
-        contrast = lum(jaw) - lum(neck)
-        # A bright face over a dark neck can also be normal side lighting.
-        # Let that contrast reinforce a second peak, never create one.
-        reflected = _smooth((contrast - 9) / 57) * _smooth((peak - 0.3) / 3)
-        ridge = np.maximum(reflected, _smooth((peak - 1.5) / 7))
-        ridge = smooth_line(ridge * confidence, 10)
-        shade = smooth_line(_smooth((fall - 2) / 12) * confidence, 10) * (1 - ridge)
+        # Average along the jaw to reject pores and noise. The narrower
+        # vertical kernel still resolves the first few pixels under the jaw.
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        support = cv2.GaussianBlur(skin, (0, 0), 3.5, sigmaY=0.58)
+        tone = cv2.GaussianBlur(gray * skin, (0, 0), 3.5, sigmaY=0.58)
+        tone /= np.maximum(0.001, support)
+        near = tone[zero:]
+        # Stop each profile at the first unreliable skin sample. A collar
+        # or gap in the mask is not a second trough.
+        visible = np.minimum.accumulate(support[zero:], axis=0)
+        valid = np.where(visible > 0.22, near, 255)
+        before = np.minimum.accumulate(valid, axis=0)
+        after = np.minimum.accumulate(valid[::-1], axis=0)[::-1]
+        floor = np.maximum(before, after)
+        excess = np.maximum(0, near - floor)
+        side = _smooth((visible - 0.22) / 0.40)
+        # Detect peaks against both adjacent lows. Use only their excess
+        # luminance, never paint over a whole column with sampled neck RGB.
+        peak = np.max(excess[:29] * side[:29], axis=0)
+        ridge = _smooth((peak - 1.6) / 4.5)
+        weight = smooth_line(ridge, 4)
+        span = _smooth((0.33 - np.abs(xs - tip)) / 0.11)
+        span *= _smooth(np.minimum(xs - xs[0], xs[-1] - xs) / 0.07)
+        z = d[zero:]
+        window = _smooth(z / 0.009) * _smooth((0.105 - z) / 0.034)
+        window = window * _smooth((ys[zero:] - lip - 0.022) / 0.070)
+        window *= span * skin[zero:] * side * _smooth((near - 10) / 20)
+        # Bridge a flat-topped shoulder on either side of the detected
+        # peak. Never raise a valley to match a brighter part of the neck.
+        halo = smooth_line(cv2.dilate(ridge[None], np.ones((1, 39), "u1"))[0], 6)
+        low = before[20]
+        confidence = side[20]
+        bottom = smooth_line(low * confidence, 6) / np.maximum(0.001, smooth_line(confidence, 6))
+        # Feather confidence across neighboring columns too. Abrupt changes
+        # where a diagonal hair boundary crosses the band can leave a notch.
+        # Avoid darkening the falling side of a smooth shadow when a real
+        # highlight is close by on a different part of the arc.
+        halo *= _smooth((near[0] - bottom - 6) / 22) * smooth_line(confidence, 8)
+        taper = _smooth((z - 0.011) / 0.012) * _smooth((0.068 - z) / 0.029)
+        baseline = bottom + np.maximum(0, near[0] - bottom) * np.exp(-z / 0.012)
+        shoulder = np.maximum(0, near - baseline) * taper
+        removal = np.maximum(excess * 1.18 * weight, 0.95 * shoulder * halo)
+        gain = np.minimum(0.64, removal / np.maximum(near, 14))
+        gain *= window * (1 - (1 - strength) ** 2.8)
         xfactor = pitch / (xs[-1] - xs[0])
-        xmap = (self.x - xs[0]) * xfactor
-        shadow = cv2.remap(shade[None], xmap, np.zeros_like(xmap), cv2.INTER_LINEAR)
-        self.light *= 1 - 0.97 * shadow
-
-        # Blend the low-frequency RGB towards actual neck skin, retaining
-        # fine texture. Don't extend an edge or copy hair from the sample.
-        low = cv2.GaussianBlur(rgb * skin[..., None], (0, 0), 1.1, sigmaY=0.56)
-        low /= np.maximum(0.001, cv2.GaussianBlur(skin, (0, 0), 1.1, sigmaY=0.56))[..., None]
-        contact = 0.235 * _smooth(contrast / 42) * _smooth((0.125 - d) / 0.115)
-        target = neck[None] * (1 - contact)[..., None]
-        mix = ridge * _smooth((0.145 - d) / 0.068) * _smooth(d / 0.019)
-        mix *= _smooth((lum(low) - 12) / 21) * _smooth((support - 0.02) / 0.19)
-        mix *= _smooth((0.32 - np.abs(xs - tip)) / 0.11) * skin
-        mix *= _smooth((ys - lip - 0.022) / 0.070)
-        mix *= 1 - (1 - strength) ** 3
-        if np.any(mix):
-            gain = np.clip((target - low) / np.maximum(14, low), -0.62, 0.60)
-            band = np.dstack((gain * mix[..., None], mix))
+        if np.any(gain):
             bounds = (float(col.min()), float(row.min()), float(col.max()), float(row.max()))
-            self.relight = band, edge, xfactor, pitch, zero, bounds
-        return 1 - 0.94 * shadow
+            self.relight = gain, edge, xfactor, pitch, bounds
 
-    def _jaw_gain(self, field, light, excluded):
-        """Map RGB gains back at pixel precision, only inside the small jaw ROI."""
-        band, edge, xfactor, pitch, zero, bounds = self.relight
+        # Use a wide, continuous estimate of actual light falloff to guard
+        # the shadow. No dependence on peak location or which side is lit.
+        if tone_only:
+            return
+        count = support[3 : zero - 5].mean(axis=0)
+        jaw = (tone * support)[3 : zero - 5].mean(axis=0) / np.maximum(0.001, count)
+        fall = jaw - before[24]
+        shade = smooth_line(_smooth((fall - 2) / 12) * _smooth(count / 0.55), 30)
+        xmap = (self.x - xs[0]) * xfactor
+        return cv2.remap(shade[None], xmap, np.zeros_like(xmap), cv2.INTER_LINEAR)
+
+    def _apply_jaw_gain(self, field, warped, excluded):
+        """Apply one achromatic gain to the small band in source coordinates."""
+        band, edge, xfactor, pitch, bounds = self.relight
         x, y, w, h = cv2.boundingRect(cv2.inRange(field, bounds[:2], bounds[2:]))
         if not w or not h:
-            return None
+            return
         area = np.s_[y : y + h, x : x + w]
         c, s = self.unit_x
         px = (field[area][..., 0] + (self.rect[0] - self.origin[0])) / self.scale
@@ -461,13 +422,16 @@ class _Flow:
         a = px * c + py * s
         z = py * c - px * s - np.interp(a, edge[:, 0], edge[:, 1]).astype("f")
         col = (a - edge[0, 0]) * xfactor
-        repair = cv2.remap(band, col, z * pitch + zero, cv2.INTER_LINEAR)
+        repair = cv2.remap(band, col, z * pitch, cv2.INTER_LINEAR)
         # Preserve the rounded anchor pixels, including on small previews.
-        repair *= _smooth(z * self.scale - 1.0)[..., None]
+        repair *= _smooth(z * self.scale - 1.0)
         if excluded is not None:
             repair[excluded[area]] = 0
-        light[area] *= 1 - repair[..., 3]
-        return area, repair
+        multiplier = 1 - repair
+        dtype = cv2.CV_16U if warped.dtype == np.uint16 else cv2.CV_8U
+        patch = warped[area]
+        for ch in range(3):
+            patch[..., ch] = cv2.multiply(patch[..., ch], multiplier, dtype=dtype)
 
     def commit(self, img, protect_bg, chin_only=False):
         """Exponentiate the velocity and inverse-warp just the ROI in strips."""
@@ -535,11 +499,7 @@ class _Flow:
             field[:, :, 0] += col
             field[:, :, 1] += row
             warped = cv2.remap(src, field, None, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
-            if self.light is not None:
-                # Sample the illumination gain in source coordinates so it
-                # follows the fold even with other face controls enabled.
-                coords = (field + 0.5) / np.float32([self.mx, self.my]) - 0.5
-                light = cv2.remap(self.light, coords, None, cv2.INTER_LINEAR)
+            if chin_only or self.relight is not None:
                 excluded = None
                 if self.parts is not None:
                     codes = cv2.remap(self.parts, field, None, cv2.INTER_NEAREST)
@@ -550,18 +510,8 @@ class _Flow:
                         here = self.parts[j:last]
                         excluded |= (here != 2) & (here != 3)
                         cv2.copyTo(src[j:last], excluded.view("uint8"), warped)
-                    light[excluded] = 0
-                patch = self._jaw_gain(field, light, excluded) if self.relight else None
-                gain = 1.0 + light
-                dtype = cv2.CV_16U if src.dtype == np.uint16 else cv2.CV_8U
-                for ch in range(3):
-                    multiplier = gain
-                    if patch is not None:
-                        area, repair = patch
-                        multiplier = gain.copy()
-                        multiplier[area] += repair[..., ch]
-                    warped[..., ch] = cv2.multiply(warped[..., ch], multiplier, dtype=dtype)
-                del coords, light, gain
+                if self.relight is not None:
+                    self._apply_jaw_gain(field, warped, excluded)
             if self.parts is not None and protect_bg and not chin_only:
                 _lock_background(src, warped, self.parts, field, j, self.scale)
             pending.append((j, last, warped))
@@ -599,7 +549,9 @@ def _face(img, f, a, parts, jaw_points=None):
             if jaw_points.shape != (len(JAW_IDS), 2) or not np.isfinite(jaw_points).all():
                 jaw_points = None
         edge = automatic_jaw(f) if jaw_points is None else jaw_points
-        flow.under_chin(img, q, a["double_chin"], flow.project(edge), a["chin_fat"])
+        flow.under_chin(
+            img, q, a["double_chin"], flow.project(edge), a["chin_fat"], a["jaw_tone_only"]
+        )
     brush = flow.brush
     auto, plump, lift = a["auto_face"], a["plump"], a["lift"]
     angle = math.atan2(ex[1], ex[0])
@@ -834,6 +786,7 @@ def apply(img, faces, poses, p):
         for key, _, lo, hi, _ in group
     }
     parts = p.get("_parts")
+    a["jaw_tone_only"] = bool(p.get("jaw_tone_only", False))
     a["protect_bg"] = bool(p.get("protect_bg", True))
     if parts is not None and parts.shape != img.shape[:2]:
         parts = cv2.resize(parts, img.shape[1::-1], interpolation=cv2.INTER_NEAREST)

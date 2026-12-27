@@ -450,7 +450,7 @@ class Studio:
                 "输入标定": ["input_mode"],
                 "滤镜": ["look"],
                 "胶片与相机": ["profile", "cube_path"],
-                "面部重塑": ["protect_bg", "jaw_points"],
+                "面部重塑": ["protect_bg", "jaw_points", "jaw_tone_only"],
                 "文字与贴纸": ["sticker", "caption"],
                 "换背景与追色": ["palette", "background"],
                 "局部画笔": ["strokes"],
@@ -774,6 +774,18 @@ class Studio:
         self.refresh_jaws()
         self.schedule()
 
+    def toggle_jaw_tone(self, widget):
+        # Start from zero in one undo step. Keep any existing strengths,
+        # manual points and unrelated edits when switching modes.
+        p = self.params.copy()
+        if widget.get_active():
+            p["jaw_tone_only"] = True
+            if not any(p.get(k) for k in geometry.JAW_KEYS):
+                p["double_chin"] = 70
+        else:
+            p.pop("jaw_tone_only", None)
+        self.replace(p)
+
     def refresh_jaws(self):
         lines = E.jaw_lines(self.a, self.params)
         show = self.jaw_editing and not self.jaw_full
@@ -839,6 +851,13 @@ class Studio:
             for args in GROUPS[self.page]
             if args[0] in geometry.JAW_KEYS
         }
+        tone = Gtk.CheckButton(label="仅淡化重影")
+        tone.set_active(bool(self.params.get("jaw_tone_only")))
+        tone.set_sensitive(bool(self.a.faces))
+        tone.set_tooltip_text("两项都为 0 时，勾选会将减双下巴设为 70。其他塑形仍生效。")
+        tone.connect("toggled", self.toggle_jaw_tone)
+        self.panel.add(tone)
+        self.note("勾选后，上面两项保留下颌形状，不压缩下巴和颈部。强度取两者较大值。其他塑形仍生效。")
         if self.jaw_editing:
             row = box()
             self.jaw_focus = button("定位下颌", self.canvas.focus_jaws)
@@ -863,13 +882,11 @@ class Studio:
             preview.set_active(self.jaw_full)
             preview.connect("toggled", self.toggle_jaw_preview)
             self.panel.add(preview)
-            self.note("默认只看下颌两项。勾选后可边调强度边看完整效果，取消勾选继续拖动锚点。")
-            self.panel.add(label("沿下颌边缘微调", "section"))
-            self.note("金点对准下巴尖，双击还原单点。哪侧收紧过多，就把那侧的点稍往颈部移。")
-            self.note("「试用组合」将减双下巴设为 35、去除赘肉设为 65。按 Esc 完成，保存时应用全部调节。")
+            self.note("取消完整预览可拖动锚点。金点对准下巴尖，双击还原单点。")
+            self.note("「试用组合」设为 35 和 65。按 Esc 完成，保存时应用全部调节。")
             self.panel.add(button("完成编辑 · 查看完整效果", lambda: self.jaw_toggle.set_active(False)))
         else:
-            self.note("减双下巴淡化褶皱，去除赘肉收紧较宽的隆起。两项都会沿下颌分段减弱亮边、保留自然阴影。")
+            self.note("默认模式下，减双下巴淡化褶皱，去除赘肉收紧较宽的隆起。")
             self.panel.add(Gtk.Separator())
         self.refresh_jaws()
 
@@ -1064,7 +1081,7 @@ class Studio:
         if self.jaw_editing and not self.jaw_full:
             # Edit in detector coordinates. Keep the final recipe untouched
             # even if it includes other warps, rotation, or a full collage.
-            keys = ("target", *geometry.JAW_KEYS, "jaw_points")
+            keys = ("target", *geometry.JAW_KEYS, "jaw_points", "jaw_tone_only")
             p = deepcopy({k: self.params[k] for k in keys if k in self.params})
         else:
             p = deepcopy(self.params)

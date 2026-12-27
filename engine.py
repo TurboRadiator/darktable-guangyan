@@ -26,6 +26,7 @@ NATURAL = dict(
 PRESETS = {
     "自然精修": NATURAL,
     "下颌清晰": dict(double_chin=70),
+    "下颌去重影": dict(double_chin=80, jaw_tone_only=True),
     "原生肌理": dict(
         smooth=15, even_skin=15, texture=11, matte=20, blemish=25, de_red=14, wrinkle=12
     ),

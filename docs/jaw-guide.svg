@@ -2,7 +2,7 @@
      role="img" aria-labelledby="title description" xml:lang="zh-CN"
      font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif">
   <title id="title">光颜 · 手动校准下颌线</title>
-  <desc id="description">在面部重塑中开启编辑下颌线，拖动轮廓上的十三个锚点预览效果。图中减双下巴设为 35，去除赘肉设为 65。</desc>
+  <desc id="description">在面部重塑中开启编辑下颌线，拖动轮廓上的十三个锚点预览效果。图中勾选仅淡化重影，减双下巴设为 80，去除赘肉为 0。</desc>
   <defs>
     <radialGradient id="studio" cx=".46" cy=".35" r=".72">
       <stop stop-color="#4a4341"/>
@@ -86,19 +86,21 @@
       </g>
       <g transform="translate(0 167)">
         <text font-size="21">减双下巴</text>
-        <text x="338" font-size="22" fill="#a5efde" text-anchor="end">35</text>
+        <text x="338" font-size="22" fill="#a5efde" text-anchor="end">80</text>
         <path d="M0 22 H338" stroke="#505560" stroke-width="6"/>
-        <path d="M0 22 H118.3" stroke="#86dfcb" stroke-width="6"/>
-        <circle cx="118.3" cy="22" r="10" fill="#ccfff3"/>
+        <path d="M0 22 H270.4" stroke="#86dfcb" stroke-width="6"/>
+        <circle cx="270.4" cy="22" r="10" fill="#ccfff3"/>
       </g>
       <g transform="translate(0 236)">
         <text font-size="21">去除赘肉</text>
-        <text x="338" font-size="22" fill="#a5efde" text-anchor="end">65</text>
+        <text x="338" font-size="22" fill="#a5efde" text-anchor="end">0</text>
         <path d="M0 22 H338" stroke="#505560" stroke-width="6"/>
-        <path d="M0 22 H219.7" stroke="#86dfcb" stroke-width="6"/>
-        <circle cx="219.7" cy="22" r="10" fill="#ccfff3"/>
+        <path d="M0 22 H0" stroke="#86dfcb" stroke-width="6"/>
+        <circle cx="0" cy="22" r="10" fill="#ccfff3"/>
       </g>
-      <text y="309" font-size="18" fill="#b6bbc6">双击锚点可恢复该点的识别位置</text>
+      <rect x="0" y="287" width="21" height="21" rx="4" fill="#86dfcb"/>
+      <path d="M4 297 l5 5 8 -10" fill="none" stroke="#143733" stroke-width="2.7"/>
+      <text x="32" y="305" font-size="20" fill="#b7f4e7">仅淡化重影</text>
     </g>
   </g>
 </svg>
