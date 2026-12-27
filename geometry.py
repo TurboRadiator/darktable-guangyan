@@ -208,6 +208,7 @@ class _Flow:
         self.u, self.v = np.zeros_like(self.x), np.zeros_like(self.x)
         self.parts = None if parts is None else parts[t:b, l:r]
         self.relight = None
+        self.jaw_boost = None
 
     def project(self, pts):
         c, s = self.unit_x
@@ -317,6 +318,16 @@ class _Flow:
         core = _smooth((0.245 - np.abs(across)) / 0.17)
         guard = 0.975 - 0.36 * core * _smooth((depth - 0.030) / 0.056)
         self.v -= pull * room * free * (1 - guard * shadow)
+
+        # Only relax the contact-shadow guard when both controls are high.
+        # The unguarded pull already has a safe maximum. Keep the same
+        # tip, hair and neck locks and taper before reaching the jaw sides.
+        if min(amount, volume) > 0.65:
+            boost = _smooth((min(amount, volume) - 0.65) / 0.35)
+            middle = _smooth((0.155 - np.abs(across)) / 0.095)
+            extra = pull * room * free * guard * shadow
+            if np.any(extra * middle):
+                self.jaw_boost = extra, middle * free * boost
 
     def _jaw_tones(self, img, edge, tip, strength, lip, tone_only):
         """Suppress a second highlight locally, without filling the chin shadow."""
@@ -441,8 +452,24 @@ class _Flow:
         for ch in range(3):
             patch[..., ch] = cv2.multiply(patch[..., ch], multiplier, dtype=dtype)
 
+    def _integrate(self, vertical, opacity, gx, gy):
+        """Exponentiate the velocity field on the coarse grid."""
+        c, s = self.unit_x
+        # Conservative bound on combined large edits.
+        opacity = opacity / np.sqrt(1 + (self.u**2 + vertical**2) / (0.16**2))
+        u = -(c * self.u - s * vertical) * opacity * (self.scale / self.mx)
+        v = -(s * self.u + c * vertical) * opacity * (self.scale / self.my)
+        peak = max(float(np.max(abs(np.diff(a, axis=n)))) for a in (u, v) for n in (0, 1))
+        n = min(7, max(0, math.ceil(math.log2(max(1.0, peak / 0.16)))))
+        u, v = u / (1 << n), v / (1 << n)
+        for _ in range(n):
+            xx, yy = gx + u, gy + v
+            u += cv2.remap(u, xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            v += cv2.remap(v, xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return u, v
+
     def commit(self, img, protect_bg, chin_only=False):
-        """Exponentiate the velocity and inverse-warp just the ROI in strips."""
+        """Inverse-warp just the ROI in strips."""
         if self.relight is None and not (np.any(self.u) or np.any(self.v)):
             return img
         l, t, r, b = self.rect
@@ -466,18 +493,15 @@ class _Flow:
             if np.any(m):
                 outer = cv2.distanceTransform((m == 0).astype("uint8"), cv2.DIST_L2, 3)
                 opacity *= _smooth(1.25 - outer * min(self.mx, self.my) / (0.16 * self.scale))
-        c, s = self.unit_x
-        # Conservative bound on combined large edits.
-        opacity /= np.sqrt(1 + (self.u**2 + self.v**2) / (0.16**2))
-        u = -(c * self.u - s * self.v) * opacity * (self.scale / self.mx)
-        v = -(s * self.u + c * self.v) * opacity * (self.scale / self.my)
-        peak = max(float(np.max(abs(np.diff(a, axis=n)))) for a in (u, v) for n in (0, 1))
-        n = min(7, max(0, math.ceil(math.log2(max(1.0, peak / 0.16)))))
-        u, v = u / (1 << n), v / (1 << n)
-        for _ in range(n):
-            xx, yy = gx + u, gy + v
-            u += cv2.remap(u, xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            v += cv2.remap(v, xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        u, v = self._integrate(self.v, opacity, gx, gy)
+        if self.jaw_boost is not None:
+            # The integration step count depends on the global peak. Blend
+            # the two maps locally so a stronger center cannot shift either
+            # side by changing its step count. Sample the image only once.
+            extra, weight = self.jaw_boost
+            du, dv = self._integrate(self.v - extra, opacity, gx, gy)
+            u += weight * (du - u)
+            v += weight * (dv - v)
         # A remap reads at most its vertical displacement plus the cubic
         # kernel radius away. Delay writes by that distance, instead of keeping
         # a second full-resolution copy of the entire portrait or body ROI.

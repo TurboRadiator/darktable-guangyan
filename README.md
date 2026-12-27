@@ -16,9 +16,11 @@ Guangyan brings offline portrait editing and batch processing to darktable. The 
 
 ## 下颌线微调
 
-**v0.5.8 · 收紧下巴下方，保留颈纹的位置**
+**v0.5.9 · 35＋65 保持原样，双满档加强下巴正下方的收紧**
 
-想同时减少褶皱和下巴下方的隆起，请在 **面部重塑** 中取消勾选 **仅淡化重影**，点 **试用组合**。两项强度分别为 35 和 65。新版把提拉集中在下颌下方，往脖子方向逐渐减到零。按住空格对照横纹的高度和间距。如果横纹紧贴下巴，请先检查下颌锚点，或只淡化亮边。
+在 **面部重塑** 中取消勾选 **仅淡化重影**，点 **试用组合**，从减双下巴 35、去除赘肉 65 开始。想把下巴下方的阴影收得更窄，可以把两项一起调到 85，再试 100。两项都超过 65 时，光颜才会逐渐加强中央阴影区的收紧。单独调一项和「仅淡化重影」沿用原效果。
+
+按住空格，对照下巴尖、两侧下颌线和颈纹的间距。新增提拉向两侧和脖子方向逐渐减到零。若横纹紧贴下巴，请先检查下颌锚点，或只淡化亮边。
 
 侧光下，下巴旁的细亮线可能在靠近头发时变成一小片反光。光颜会沿下颌线检查相邻皮肤的明暗变化，只在检测到反光的地方柔化过渡。两侧分别判断，发丝和衣领不参与取样。想保留原来的下巴形状，先试 **下颌去重影**，再按住空格检查原图。
 
@@ -237,6 +239,8 @@ python3 install.py --verify
 ### Fine-tune the jawline
 
 For a gentle lift, turn off **仅淡化重影** and choose **试用组合**. The two controls start at 35 and 65. The lift fades out below the jaw to keep lower neck creases in place. Hold Space to compare the height and spacing of the creases. If a crease sits very close to the jaw, check the anchors or use the tone-only option.
+
+For a stronger lift, try 85 on both sliders, then 100. Once both exceed 65, the extra lift gradually narrows the shadow directly under the chin and fades out toward the sides. The 35/65 setting, single-slider edits and tone-only mode retain their previous behavior.
 
 In side light, a thin reflection can broaden where the jaw meets the hair. Guangyan follows the reflection into this area and feathers the brightness correction on skin. It checks each side independently so that a natural shadow can retain its shape.
 

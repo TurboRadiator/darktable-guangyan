@@ -162,7 +162,7 @@ def check_hairline_shoulder(landmarks, mask, dx, depth):
         assert error < 0.5 * np.mean(np.abs(ledge[band] - line)), (side, error)
 
 
-def check_neck_lines(landmarks, mask, dx, dy, depth, scale):
+def check_neck_lines(landmarks, mask, dx, dy, depth, scale, tracks):
     """Keep horizontal neck creases fixed while lifting the pad in shadow."""
     light = np.interp(depth, [-0.08, 0, 0.06, 0.14, 0.24], [155, 95, 46, 83, 91])
     for center in (0.14, 0.17, 0.20):
@@ -172,11 +172,24 @@ def check_neck_lines(landmarks, mask, dx, dy, depth, scale):
     rgb[..., 0] *= 1 + np.clip(depth, -0.5, 0.5)
     rgb = np.rint(rgb).astype("u2")
     pad = (abs(dx) < 0.05) & (depth > 0.055) & (depth < 0.080)
-    for opts in (*MODES, dict(double_chin=35, chin_fat=65)):
+
+    def measure(opts):
         out = geometry.apply(rgb, [landmarks], [], dict(_parts=mask, **opts))
         assert np.array_equal(out[depth >= 0.13], rgb[depth >= 0.13]), ("neck lines moved", opts)
+        assert np.array_equal(out[depth <= 0], rgb[depth <= 0]), ("jaw moved", opts)
+        line = cv.remap(out, tracks, None, cv.INTER_LINEAR).astype("f")
+        step = np.diff(line[..., 0] / line[..., 1], axis=1) * scale
+        assert step.min() > 0 and step.max() < 2.7, (opts, step.min(), step.max())
         lift = (out[..., 0][pad] / out[..., 1][pad] - 1 - depth[pad]) * scale
         assert np.median(lift) > 0.5, ("no lift in shadow", opts, np.median(lift))
+        return np.median(lift)
+
+    singles = [measure(opts) for opts in MODES[:2]]
+    trial = measure(dict(double_chin=35, chin_fat=65))
+    levels = [measure(dict(double_chin=n, chin_fat=n)) for n in (65, 75, 85, 95, 100)]
+    assert 1.2 < trial < 1.8, ("35 + 65 changed", trial)
+    assert np.all(np.diff(levels) > 0), levels
+    assert levels[-1] > max(3 * trial, 2 * max(singles)), (trial, singles, levels)
 
 
 def measure_fold(angle, occluded=False):
@@ -243,7 +256,7 @@ def measure_fold(angle, occluded=False):
         # in the protected neck region, where every pixel must stay fixed.
         return np.array([np.interp([0.08, 0.10], positions, axis) for positions in moved])
 
-    check_neck_lines(landmarks, mask, dx, dy, depth, scale)
+    check_neck_lines(landmarks, mask, dx, dy, depth, scale, xy)
     legacy = []
     for level in (0, 25, 50, 75, 100):
         frame = custom(double_chin=level)
