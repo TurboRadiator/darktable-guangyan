@@ -259,12 +259,10 @@ class _Flow:
             return
         angle = _smooth((near / far - 0.30) / 0.50)
         strength = max(amount, volume) * angle
-        amount *= angle
         weight = _smooth((1 - np.abs(across) / span) / 0.55)
         # Keep the rise inside the chin even with a short chin or an open mouth.
         weight *= _smooth((self.y - q[17, 1] - 0.022) / 0.070)
-        volume_weight = weight * _smooth((0.36 - depth) / 0.215) * angle if volume else None
-        weight *= _smooth((0.275 - depth) / 0.20) * amount
+        weight *= angle
         # Ease out on cropped edges as well as clothing, hair and background.
         size = (self.w, self.h)
         if self.parts is not None:
@@ -278,8 +276,6 @@ class _Flow:
             visibility = _smooth((float(visible.mean()) - 0.14) / 0.46)
             weight *= visibility
             strength *= visibility
-            if volume:
-                volume_weight *= visibility
         else:
             skin = np.ones_like(weight, dtype=np.uint8)
         if strength <= 0:
@@ -291,41 +287,36 @@ class _Flow:
         border = cv2.copyMakeBorder(skin, 1, 1, 1, 1, cv2.BORDER_CONSTANT)
         inside = cv2.distanceTransform(border, cv2.DIST_L2, 5)[1:-1, 1:-1]
         distance = (inside - 0.8) * min(self.mx, self.my) / self.scale
-        weight *= _smooth(distance / 0.037)
-        if volume:
-            volume_weight *= _smooth(distance / 0.035)
-        if not np.any(weight) and not (volume and np.any(volume_weight)):
-            return
-
-        def blur(values, width):
-            sigma = max(0.65, width * self.scale / self.mx)
-            return cv2.GaussianBlur(values, (0, 0), sigma)
+        # Keep falloff at a hairline independent of the depth of the fold.
+        sigma = max(0.65, 0.027 * self.scale / self.mx)
+        room = cv2.GaussianBlur(weight * _smooth(distance / 0.096), (0, 0), sigma)
+        room *= _smooth(distance / 0.072)
 
         # Lock the tip and both sides, allowing for rounding and the support
         # of bilinear interpolation when the field is enlarged.
         margin = max(0.002, 1.0 / self.scale)
-        safe = cv2.erode(depth, np.ones((3, 3), "uint8")) - margin
+        kernel = np.ones((3, 3), "uint8")
+        safe = cv2.erode(depth, kernel) - margin
         free = _smooth(safe / 0.012)
-        # Let the light repair reach narrow strips of skin next to hair.
-        # Displacement needs more room. Spread its rise over a wider band
-        # so the integrated warp cannot squeeze a shadow into a sharp edge.
-        room = blur(weight * _smooth(distance / 0.096), 0.027)
-        pull = free * _smooth((depth - 0.006) / 0.123) * _smooth(distance / 0.068)
-        crease = 0.071 * pull * room
-        if volume:
-            # Start with a rounded ramp, then carry skin from farther down
-            # the neck. Blend the two fields instead of stacking their steep
-            # gradients at the same edge. Neither control moves the jaw.
-            z = np.maximum(0, depth - 0.006)
-            rise = np.minimum(z, 0.016) ** 2 / 0.032 + np.maximum(z - 0.016, 0)
-            available = blur(volume_weight * _smooth(distance / 0.096), 0.027)
-            lift = 0.132 * np.tanh(rise * 6.4) * available * free * _smooth(distance / 0.074)
-            crease += volume * np.maximum(0, lift - 0.86 * crease)
+        # Keep the interpolation footprint inside the upper 13% of a face
+        # width, even on a coarse preview grid or a tilted manual contour.
+        free *= _smooth((0.130 - cv2.dilate(depth, kernel)) / 0.008)
 
-        # Guard the original contact shadow on BOTH sides. The location
-        # of the reflection must never control how hard a side is pulled.
-        preserve = shadow * _smooth((0.20 - depth) / 0.125)
-        self.v -= crease * (1 - 0.97 * preserve)
+        # Confine both pulls to the submental area. The fold reaches its
+        # peak sooner; the volume control carries the lower part of the pad.
+        # Both decay to zero above the neck, with zero slope at each end.
+        fold = _smooth((depth - 0.006) / 0.053) * _smooth((0.112 - depth) / 0.056)
+        pad = _smooth((depth - 0.010) / 0.064) * _smooth((0.121 - depth) / 0.058)
+        crease = 0.034 * amount * fold
+        lift = 0.032 * volume * pad
+        # A fourth norm keeps the blend smooth where the pulls cross and
+        # limits their combined peak to 1.19 times the stronger pull.
+        pull = np.sqrt(np.hypot(crease * crease, lift * lift))
+        # Keep the contact shadow close to the jaw, allowing a little more
+        # compression under it. The shadow itself must never set the cutoff.
+        core = _smooth((0.245 - np.abs(across)) / 0.17)
+        guard = 0.975 - 0.36 * core * _smooth((depth - 0.030) / 0.056)
+        self.v -= pull * room * free * (1 - guard * shadow)
 
     def _jaw_tones(self, img, edge, tip, strength, lip, tone_only):
         """Suppress a second highlight locally, without filling the chin shadow."""

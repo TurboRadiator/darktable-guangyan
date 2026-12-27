@@ -162,6 +162,23 @@ def check_hairline_shoulder(landmarks, mask, dx, depth):
         assert error < 0.5 * np.mean(np.abs(ledge[band] - line)), (side, error)
 
 
+def check_neck_lines(landmarks, mask, dx, dy, depth, scale):
+    """Keep horizontal neck creases fixed while lifting the pad in shadow."""
+    light = np.interp(depth, [-0.08, 0, 0.06, 0.14, 0.24], [155, 95, 46, 83, 91])
+    for center in (0.14, 0.17, 0.20):
+        light -= 14 * np.exp(-((dy - center) / 0.004) ** 2)
+    # Encode depth in R/G to separate real compression from relighting.
+    rgb = np.repeat((light * 257)[..., None], 3, axis=2)
+    rgb[..., 0] *= 1 + np.clip(depth, -0.5, 0.5)
+    rgb = np.rint(rgb).astype("u2")
+    pad = (abs(dx) < 0.05) & (depth > 0.055) & (depth < 0.080)
+    for opts in (*MODES, dict(double_chin=35, chin_fat=65)):
+        out = geometry.apply(rgb, [landmarks], [], dict(_parts=mask, **opts))
+        assert np.array_equal(out[depth >= 0.13], rgb[depth >= 0.13]), ("neck lines moved", opts)
+        lift = (out[..., 0][pad] / out[..., 1][pad] - 1 - depth[pad]) * scale
+        assert np.median(lift) > 0.5, ("no lift in shadow", opts, np.median(lift))
+
+
 def measure_fold(angle, occluded=False):
     """Track the original jaw arc and neck positions in a tilted face frame."""
     rad = np.deg2rad(angle)
@@ -210,6 +227,7 @@ def measure_fold(angle, occluded=False):
         altered = changed(frame, ramp)
         assert not altered[above_jaw].any(), (angle, options, "jaw or lower face moved")
         assert not altered[exterior].any(), (angle, options, "hair, background or collar moved")
+        assert not altered[depth >= 0.13].any(), (angle, options, "lower neck moved")
         x_source = (frame[..., 2][neck] / frame[..., 1][neck] - 1) * 30000 / 65000
         drift_px = np.max(abs(x_source - dx[neck])) * scale
         assert drift_px < 0.20, (angle, options, "lateral drift", drift_px)
@@ -221,9 +239,11 @@ def measure_fold(angle, occluded=False):
         # A steep rise previously sampled about five source pixels per output
         # pixel and left a knife edge, even though no landmark had moved.
         assert step.max() < 2.7, (angle, options, "abrupt compression", step.max())
-        # Track the original fold and a deeper patch of the upper neck.
-        return np.array([np.interp([0.08, 0.19], positions, axis) for positions in moved])
+        # Track both targets inside the pad. The old 0.19 target is now
+        # in the protected neck region, where every pixel must stay fixed.
+        return np.array([np.interp([0.08, 0.10], positions, axis) for positions in moved])
 
+    check_neck_lines(landmarks, mask, dx, dy, depth, scale)
     legacy = []
     for level in (0, 25, 50, 75, 100):
         frame = custom(double_chin=level)
@@ -237,6 +257,9 @@ def measure_fold(angle, occluded=False):
     half = profile(custom(chin_fat=50), {"chin_fat": 50})
     broad = profile(defaults[1], MODES[1])
     combined = profile(defaults[2], MODES[2])
+    pair = dict(double_chin=35, chin_fat=65)
+    trial = profile(custom(**pair), pair)
+    assert np.all((combined[1] < trial[1]) & (trial[1] < legacy[0][1])), trial
     assert broad[1, 1] < half[1, 1] < legacy[0][1, 1], (broad, half)
     assert broad[1, 1] < legacy[-1][1, 1] - 0.005, (broad, legacy[-1])
     assert combined[1, 1] < broad[1, 1] and combined[1, 0] < broad[1, 0]
@@ -248,7 +271,7 @@ def measure_fold(angle, occluded=False):
         assert np.all(np.abs(widths[:, 0] - widths[:, 2]) < 0.003), widths
         assert np.all(widths[-1] < 0.85 * widths[0]), widths
         assert np.isclose(widths[-1, 1], 0.0505, atol=0.003), "Legacy fold strength changed"
-        assert np.all(broad[:, 1] < 0.18), broad
+        assert np.all(broad[:, 1] < 0.09), broad
         for sample in (broad, combined):
             assert np.allclose(sample[0], sample[2], atol=0.003), sample
         auto = geometry.automatic_jaw(landmarks)

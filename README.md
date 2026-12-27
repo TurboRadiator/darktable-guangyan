@@ -16,7 +16,9 @@ Guangyan brings offline portrait editing and batch processing to darktable. The 
 
 ## 下颌线微调
 
-**v0.5.7 · 淡化靠近头发的亮边，保留下巴轮廓**
+**v0.5.8 · 收紧下巴下方，保留颈纹的位置**
+
+想同时减少褶皱和下巴下方的隆起，请在 **面部重塑** 中取消勾选 **仅淡化重影**，点 **试用组合**。两项强度分别为 35 和 65。新版把提拉集中在下颌下方，往脖子方向逐渐减到零。按住空格对照横纹的高度和间距。如果横纹紧贴下巴，请先检查下颌锚点，或只淡化亮边。
 
 侧光下，下巴旁的细亮线可能在靠近头发时变成一小片反光。光颜会沿下颌线检查相邻皮肤的明暗变化，只在检测到反光的地方柔化过渡。两侧分别判断，发丝和衣领不参与取样。想保留原来的下巴形状，先试 **下颌去重影**，再按住空格检查原图。
 
@@ -234,13 +236,15 @@ python3 install.py --verify
 
 ### Fine-tune the jawline
 
+For a gentle lift, turn off **仅淡化重影** and choose **试用组合**. The two controls start at 35 and 65. The lift fades out below the jaw to keep lower neck creases in place. Hold Space to compare the height and spacing of the creases. If a crease sits very close to the jaw, check the anchors or use the tone-only option.
+
 In side light, a thin reflection can broaden where the jaw meets the hair. Guangyan follows the reflection into this area and feathers the brightness correction on skin. It checks each side independently so that a natural shadow can retain its shape.
 
 Use **一键预设 → 下颌去重影** to soften a second highlight without reshaping the chin. This preset replaces the current effects. To keep them, enable **仅淡化重影** in **面部重塑**. The stronger of the two sliders sets the intensity. Other active face and body tools can still reshape the image.
 
 Open **面部重塑 → 编辑下颌线**. Choose **定位下颌** to zoom in. Drag the 13 points along the jaw, keeping the center point at the chin tip. Double-click to reset one point or use **重置锚点** to reset the selected faces.
 
-**减双下巴** targets the narrow crease. **去除赘肉** reduces broader fullness under the chin. Both adapt to local lighting along the jaw, reducing a second highlight while preserving broad natural shadows. For compression, uncheck **仅淡化重影** and click **试用组合** to start at 35 and 65. Hold **按住隐藏锚点** to hide the guide. Check **完整预览** to see all edits together while adjusting both sliders. Uncheck it to move the anchors again. Press `Esc` to finish.
+**减双下巴** targets the narrow crease. **去除赘肉** reduces broader fullness under the chin. Both adapt to local lighting along the jaw, reducing a second highlight while preserving broad natural shadows. Hold **按住隐藏锚点** to hide the guide. Check **完整预览** to see all edits together while adjusting both sliders. Uncheck it to move the anchors again. Press `Esc` to finish.
 
 ### Batch editing and calibration
 
