@@ -16,7 +16,9 @@ Guangyan brings offline portrait editing and batch processing to darktable. The 
 
 ## 下颌线微调
 
-**v0.5.6 · 保留下巴形状，淡化第二道亮边**
+**v0.5.7 · 淡化靠近头发的亮边，保留下巴轮廓**
+
+侧光下，下巴旁的细亮线可能在靠近头发时变成一小片反光。光颜会沿下颌线检查相邻皮肤的明暗变化，只在检测到反光的地方柔化过渡。两侧分别判断，发丝和衣领不参与取样。想保留原来的下巴形状，先试 **下颌去重影**，再按住空格检查原图。
 
 | 想保留什么 | 操作 |
 | --- | --- |
@@ -231,6 +233,8 @@ python3 install.py --verify
 4. Click **保存副本** to save an sRGB copy beside the original. The folder must be writable. The copy is grouped with the original in darktable. Keep the RAW file for future development.
 
 ### Fine-tune the jawline
+
+In side light, a thin reflection can broaden where the jaw meets the hair. Guangyan follows the reflection into this area and feathers the brightness correction on skin. It checks each side independently so that a natural shadow can retain its shape.
 
 Use **一键预设 → 下颌去重影** to soften a second highlight without reshaping the chin. This preset replaces the current effects. To keep them, enable **仅淡化重影** in **面部重塑**. The stronger of the two sliders sets the intensity. Other active face and body tools can still reshape the image.
 

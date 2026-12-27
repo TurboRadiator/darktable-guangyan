@@ -361,36 +361,53 @@ class _Flow:
         visible = np.minimum.accumulate(support[zero:], axis=0)
         valid = np.where(visible > 0.22, near, 255)
         before = np.minimum.accumulate(valid, axis=0)
-        after = np.minimum.accumulate(valid[::-1], axis=0)[::-1]
+        # A distant dark collar must not turn a natural rise in the neck
+        # into a second highlight. Require the return to shadow nearby.
+        after = np.full_like(valid, 255)
+        after[:30] = np.minimum.accumulate(valid[29::-1], axis=0)[::-1]
         floor = np.maximum(before, after)
         excess = np.maximum(0, near - floor)
         side = _smooth((visible - 0.22) / 0.40)
         # Detect peaks against both adjacent lows. Use only their excess
         # luminance, never paint over a whole column with sampled neck RGB.
-        peak = np.max(excess[:29] * side[:29], axis=0)
-        ridge = _smooth((peak - 1.6) / 4.5)
-        weight = smooth_line(ridge, 4)
+        peaks = _smooth((excess * side - 1.6) / 4.5)
+        weight = smooth_line(peaks.max(axis=0), 4)
         span = _smooth((0.33 - np.abs(xs - tip)) / 0.11)
         span *= _smooth(np.minimum(xs - xs[0], xs[-1] - xs) / 0.07)
         z = d[zero:]
-        window = _smooth(z / 0.009) * _smooth((0.105 - z) / 0.034)
+        window = _smooth(z / 0.005) * _smooth((0.094 - z) / 0.022)
         window = window * _smooth((ys[zero:] - lip - 0.022) / 0.070)
-        window *= span * skin[zero:] * side * _smooth((near - 10) / 20)
-        # Bridge a flat-topped shoulder on either side of the detected
-        # peak. Never raise a valley to match a brighter part of the neck.
-        halo = smooth_line(cv2.dilate(ridge[None], np.ones((1, 39), "u1"))[0], 6)
-        low = before[20]
-        confidence = side[20]
-        bottom = smooth_line(low * confidence, 6) / np.maximum(0.001, smooth_line(confidence, 6))
-        # Feather confidence across neighboring columns too. Abrupt changes
-        # where a diagonal hair boundary crosses the band can leave a notch.
-        # Avoid darkening the falling side of a smooth shadow when a real
-        # highlight is close by on a different part of the arc.
-        halo *= _smooth((near[0] - bottom - 6) / 22) * smooth_line(confidence, 8)
-        taper = _smooth((z - 0.011) / 0.012) * _smooth((0.068 - z) / 0.029)
-        baseline = bottom + np.maximum(0, near[0] - bottom) * np.exp(-z / 0.012)
+        window *= span * skin[zero:] * side * _smooth((near - 15) / 20)
+
+        # A secondary highlight can flatten into a ledge where the jaw
+        # meets hair. Extend only the evidence of a nearby, shallow peak
+        # along the arc. Each column still needs its own delayed falloff.
+        ridge = peaks[:18].max(axis=0)
+        halo = smooth_line(cv2.dilate(ridge[None], np.ones((1, 49), "u1"))[0], 6)
+        # The first 2% of a face width may be all the visible skin.
+        # Estimate the floor within 4%, ignoring unsupported samples and
+        # limiting how far a dark hair edge can pull the estimate down.
+        low = before[13]
+        confidence = side[7]
+        bottom = smooth_line(low * confidence, 5) / np.maximum(0.001, smooth_line(confidence, 5))
+        top = near[0]
+        bottom = np.maximum(bottom, top * 0.32)
+        drop = np.maximum(0, top - bottom)
+        halo *= _smooth((drop - 5) / 21) * smooth_line(confidence, 6)
+
+        # Compare with a straight fall to the first local low. A normal
+        # shadow already falling faster than this needs no extension.
+        slope = (top - before[9]) / z[9]
+        ledge = np.max(near[1:8] - (top - z[1:8] * slope), axis=0)
+        halo *= smooth_line(_smooth((ledge - 0.5) / 5), 3)
+
+        # Join the original contour level to the local floor with a
+        # gradual roll-off. Feather the correction, never the RGB texture.
+        taper = _smooth((0.065 - z) / 0.024)
+        baseline = bottom + drop * np.exp(-z / 0.028 - (z / 0.017) ** 2)
         shoulder = np.maximum(0, near - baseline) * taper
-        removal = np.maximum(excess * 1.18 * weight, 0.95 * shoulder * halo)
+        removal = np.maximum(excess * 1.18 * weight, 0.98 * shoulder * halo)
+        removal = 0.5 * (removal + cv2.GaussianBlur(removal, (5, 5), 1.05, sigmaY=0.83))
         gain = np.minimum(0.64, removal / np.maximum(near, 14))
         gain *= window * (1 - (1 - strength) ** 2.8)
         xfactor = pitch / (xs[-1] - xs[0])

@@ -132,6 +132,36 @@ def check_shadow_texture(landmarks, mask, dx, depth):
     assert np.array_equal(src, geometry.apply(src, [landmarks], [], dict(_parts=mask * 0, **p)))
 
 
+def check_hairline_shoulder(landmarks, mask, dx, depth):
+    """A second reflection can flatten into a ledge where the jaw meets hair."""
+    # A distant dark collar can be mislabeled as skin. Its edge must not
+    # turn the rise out of a natural shadow into a local peak.
+    collar = np.interp(depth, [-0.04, 0, 0.02, 0.10, 0.12], [135, 80, 46, 84, 16])
+    rgb = np.repeat(np.rint(collar * 257).astype("u2")[..., None], 3, axis=2)
+    options = dict(_parts=mask, **engine.PRESETS["下颌去重影"])
+    assert np.array_equal(geometry.apply(rgb, [landmarks], [], options), rgb)
+
+    peak = np.interp(depth, [-0.04, 0, 0.008, 0.02, 0.03, 0.10], [140, 90, 62, 84, 30, 50])
+    ledge = np.interp(depth, [-0.04, 0, 0.014, 0.028, 0.10], [140, 90, 82, 30, 50])
+    shade = np.interp(depth, [-0.04, 0, 0.06, 0.10], [98, 70, 40, 50])
+    for side in (-1, 1):
+        x = side * dx
+        parts = mask.copy()
+        parts[(x > 0.16 - depth) & (depth > 0)] = 1
+        light = np.where(x < -0.02, shade, np.where(x < 0.08, peak, ledge))
+        light[parts == 1] = 15
+        rgb = np.repeat(np.rint(light * 257).astype("u2")[..., None], 3, axis=2)
+        options = dict(_parts=parts, **engine.PRESETS["下颌去重影"])
+        out = geometry.apply(rgb, [landmarks], [], options)
+        locked = (depth <= 0) | (x < -0.10) | ~np.isin(parts, [2, 3])
+        assert np.array_equal(out[locked], rgb[locked]), side
+        # Compare with a straight fall between the two known endpoints.
+        band = (x > 0.096) & (x < 0.117) & (depth > 0.008) & (depth < 0.016)
+        line = 90 - 60 * depth[band] / 0.028
+        error = np.mean(np.abs(out[..., 1][band] / 257 - line))
+        assert error < 0.5 * np.mean(np.abs(ledge[band] - line)), (side, error)
+
+
 def measure_fold(angle, occluded=False):
     """Track the original jaw arc and neck positions in a tilted face frame."""
     rad = np.deg2rad(angle)
@@ -212,6 +242,7 @@ def measure_fold(angle, occluded=False):
     assert combined[1, 1] < broad[1, 1] and combined[1, 0] < broad[1, 0]
     if not occluded:
         check_shadow_texture(landmarks, mask, dx, depth)
+        check_hairline_shoulder(landmarks, mask, dx, depth)
         for shade_values in ([80, 68, 43, 68, 77], [155, 110, 43, 68, 77]):
             check_asymmetric_light(landmarks, mask, dx, depth, shade_values)
         assert np.all(np.abs(widths[:, 0] - widths[:, 2]) < 0.003), widths
