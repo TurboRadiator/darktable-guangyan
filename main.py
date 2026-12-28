@@ -33,7 +33,66 @@ def catalog_gps(job):
     return dict(zip(("latitude", "longitude", "elevation"), map(float, fields)))
 
 
+def locate_photo(job, source):
+    """Offer a real input when only the catalog thumbnail is available."""
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    dialog = Gtk.MessageDialog(
+        title="光颜 · 原片不可用",
+        message_type=Gtk.MessageType.WARNING,
+        text="无法读取原片",
+    )
+    dialog.add_button("取消", Gtk.ResponseType.CANCEL)
+    dialog.add_button("选择本机照片…", Gtk.ResponseType.YES)
+    dialog.add_button("重试原片", Gtk.ResponseType.APPLY)
+    dialog.set_default_response(Gtk.ResponseType.APPLY)
+    dialog.format_secondary_text(
+        f"{source.name}\n\n光台的缩略图不能用于全尺寸精修。请接回存储卡或移动硬盘后重试。"
+        "\n\n也可以选择本机照片。光颜会通过 darktable 导入并打开所选照片，"
+        "保留旧图库记录，不会自动套用旧照片的编辑历史。"
+    )
+    try:
+        while True:
+            response = dialog.run()
+            if response == Gtk.ResponseType.APPLY:
+                photo = source
+            elif response == Gtk.ResponseType.YES:
+                picker = Gtk.FileChooserDialog(
+                    title="光颜 · 选择本机照片",
+                    transient_for=dialog,
+                    action=Gtk.FileChooserAction.OPEN,
+                )
+                picker.add_button("取消", Gtk.ResponseType.CANCEL)
+                picker.add_button("导入并打开", Gtk.ResponseType.ACCEPT)
+                picker.set_default_response(Gtk.ResponseType.ACCEPT)
+                try:
+                    if picker.run() != Gtk.ResponseType.ACCEPT or not picker.get_filename():
+                        continue
+                    photo = Path(picker.get_filename())
+                finally:
+                    picker.destroy()
+            else:
+                return
+            try:
+                with photo.open("rb") as stream:
+                    if not stream.read(1):
+                        raise OSError("empty file")
+            except OSError:
+                dialog.set_property("text", "仍无法读取照片，请检查连接和文件权限")
+                continue
+            (job / "chosen").write_bytes(os.fsencode(photo))
+            return
+    finally:
+        dialog.destroy()
+
+
 def main(job, source, mode, count):
+    if mode == "locate":
+        return locate_photo(job, source)
+
     from vision import Detector, scaled
     from engine import render, save_copy, write_json, NATURAL
     from rgbio import read_with_profile

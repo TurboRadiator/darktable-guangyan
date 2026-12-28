@@ -14,6 +14,12 @@
 
 Guangyan brings offline portrait editing and batch processing to darktable. The interface is in Simplified Chinese. [English quick start](#english-quick-start)
 
+**v0.5.10 · 原片离线时恢复工作台**
+
+光台能显示缩略图时，原片仍可能在未连接的存储卡上。单张打开工作台遇到这种情况，接回存储卡后点 **重试原片**，就能沿用原来的图库记录。也可以点 **选择本机照片…**，确认导入并打开所选文件。光颜不会用缩略图替代原片。
+
+多选或使用「一键自然精修」时，光颜会跳过不可读的原片，继续处理其余照片。批量调节从第一张可用照片开始。
+
 ## 下颌线微调
 
 **v0.5.9 · 35＋65 保持原样，双满档加强下巴正下方的收紧**
@@ -199,6 +205,7 @@ python3 install.py --verify
 | --- | --- |
 | 安装器提示 Python 版本或架构不符 | 运行 `flatpak run --command=python3 org.darktable.Darktable --version` 查看沙箱内的版本。当前依赖锁定为 Python 3.14 和 x86-64。 |
 | 找不到光颜面板 | 确认打开的是 Flatpak 版 darktable，Lua 已启用，插件所在磁盘已挂载且沙箱能读取目录。运行 `python3 install.py --verify`，再完整重启 darktable。 |
+| 点击打开工作台后提示原片不可读 | 日志中 `source / unavailable` 表示原片离线或无权限。先检查存储卡、路径和读取权限。若整个文件夹已搬迁，请在光台更新原文件夹位置以保留原来的编辑历史。单独导入另一个路径下的照片不会迁移旧历史。 |
 | 提示「收到旧版 8 位输入」 | 完全退出 darktable 并重新启动，加载新版 Lua 面板。只关闭工作台不会重载面板。 |
 | 找不到锚点或拖动后没看到变化 | 在「面部重塑」中开启「编辑下颌线」，取消勾选「完整预览」，点「定位下颌」。至少一项强度要大于 0。头发和衣领通常会受到保护，过度侧脸或遮挡时效果会减弱或跳过。 |
 | 脸部滑杆没有效果 | 查看工作台顶部检测到的人脸数量。如果为 0，可换一张人脸更大、遮挡更少的照片，或使用局部画笔。 |
@@ -235,6 +242,10 @@ python3 install.py --verify
 2. If a face is detected, the editor starts with a portrait preset. Click **全部重置** to clear it. Hold Space to see the original render or use **分屏** for a split view.
 3. Choose 16-bit PNG or TIFF for further editing, or 8-bit JPG for sharing. To exclude source metadata and catalog GPS coordinates, uncheck **保留原片元数据（含 GPS 位置）** in the format dialog.
 4. Click **保存副本** to save an sRGB copy beside the original. The folder must be writable. The copy is grouped with the original in darktable. Keep the RAW file for future development.
+
+### When the original is offline
+
+Reconnect the drive and click **重试原片** to retry the same catalog entry. Use **选择本机照片…** to explicitly import and open a different local file. This leaves the old catalog entry and its edits in place. Quick and batch runs skip unavailable originals and continue with the first readable image.
 
 ### Fine-tune the jawline
 

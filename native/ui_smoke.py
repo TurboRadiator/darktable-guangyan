@@ -2,7 +2,9 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 import json
+import os
 import tempfile
 import sys
 import traceback
@@ -24,6 +26,32 @@ import profiles
 import numpy as np
 from vision import Analysis
 import gy_log
+from main import locate_photo
+
+
+def check_source_recovery(folder):
+    """Drive the GTK responses without relying on a connected card."""
+    original = folder / "离线 ' 原片.ARW"
+    chosen = folder / "chosen"
+    response = Gtk.ResponseType
+    with patch.object(Gtk.MessageDialog, "run", side_effect=[response.APPLY, response.CANCEL]):
+        locate_photo(folder, original)
+    assert not chosen.exists()
+    original.write_bytes(b"test")
+    with patch.object(Gtk.MessageDialog, "run", return_value=response.APPLY):
+        locate_photo(folder, original)
+    assert chosen.read_bytes() == os.fsencode(original)
+    chosen.unlink()
+    other = folder / "本机照片.jpg"
+    original.rename(other)
+    with (
+        patch.object(Gtk.MessageDialog, "run", return_value=response.YES),
+        patch.object(Gtk.FileChooserDialog, "run", return_value=response.ACCEPT),
+        patch.object(Gtk.FileChooserDialog, "get_filename", return_value=str(other)),
+    ):
+        locate_photo(folder, original)
+    assert chosen.read_bytes() == os.fsencode(other) and not original.exists()
+    print("Unavailable original, cancel, retry and explicit local input passed.")
 
 
 def check_jaw_editor(s):
@@ -110,6 +138,7 @@ def smoke(config):
         print("::warning::No graphical session. The GTK window test did not run.")
         return
     gy_log.setup(config)
+    check_source_recovery(config)
     gy_log.event("editor", "begin")
     y, x = np.mgrid[0:256, 0:384]
     frame = np.stack([x * 159, y * 257, (x + y) * 95], axis=-1).astype("u2")

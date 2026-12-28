@@ -60,7 +60,7 @@ return function(root, python)
     return s
   end
   local function cleanup(dir)
-    for _, file in ipairs({'input.png','source','config','result','params.json','error','skip','catalog','notice'}) do
+    for _, file in ipairs({'input.png','source','config','result','params.json','error','skip','catalog','notice','chosen'}) do
       os.remove(dir..'/'..file)
     end
     if windows then
@@ -68,6 +68,40 @@ return function(root, python)
     else
       os.remove(dir)
     end
+  end
+  local function original_path(image)
+    return image.path..(windows and "\\" or "/")..image.filename
+  end
+  local function readable(path)
+    local f=io.open(path,"rb")
+    if not f then return false end
+    f:close()
+    return true
+  end
+  local function unavailable(image)
+    if readable(original_path(image)) then return false end
+    -- Let darktable try its own full-resolution local copy. On Windows,
+    -- Lua's io.open may also reject Unicode paths that darktable can read.
+    local ok,cached=pcall(function() return image.local_copy end)
+    return not windows and not (ok and cached)
+  end
+  local function recover(image,dir)
+    stage="source_recovery"
+    log("begin")
+    local source=original_path(image)
+    write(dir.."/source",source)
+    write(dir.."/config",config)
+    local code=execute("main.py",{dir,"@source","locate",1})
+    if code~=0 then error("无法打开照片选择窗口，请接回存储卡或在光台重新选择原片") end
+    local chosen=read(dir.."/chosen")
+    if not chosen then log("cancel"); return nil end
+    if chosen==source then log("retry"); return image end
+    -- Import only the file explicitly confirmed in the chooser. Do not
+    -- relocate the original film roll or transfer settings to another photo.
+    local selected=dt.database.import(chosen)
+    if not selected then error("darktable 无法导入所选照片") end
+    log("selected")
+    return selected
   end
   local function run_one(image,dir,mode,count)
     for _, file in ipairs({'input.png','result','error','skip','catalog','notice'}) do
@@ -79,18 +113,20 @@ return function(root, python)
     fmt.bpp = 16
     fmt.max_width, fmt.max_height = 0, 0
     local path = dir..'/input.png'
-    fmt:write_image(image,path,false)
+    local ok,err=pcall(fmt.write_image,fmt,image,path,false)
     local f = io.open(path,'rb')
-    if not f then error("darktable 未能导出临时 PNG") end
-    local header = f:read(26)
-    local len = f:seek('end')
-    f:close()
-    if not len or len < 30 then error("临时 PNG 为空") end
+    local header = f and f:read(26)
+    local len = f and f:seek('end')
+    if f then f:close() end
+    if not ok or not len or len < 30 then
+      if not readable(original_path(image)) then return "offline" end
+      if not ok then error(err) end
+      error("darktable 显影失败，请检查原片是否损坏及临时目录空间")
+    end
     if not header or header:byte(25) ~= 16 then
       error("darktable 未生成 16 位 PNG，请检查导出格式")
     end
-    local source = image.path..(windows and "\\" or "/")..image.filename
-    write(dir.."/source",source)
+    write(dir.."/source",original_path(image))
     write(dir.."/config",config)
     -- If the original has no GPS fix, pass any location assigned in darktable.
     -- Do not interpolate private coordinates into command-line arguments.
@@ -127,6 +163,19 @@ return function(root, python)
     log('ok')
     return 'done',copy
   end
+  local offline_hint="原片不可读，请接回存储卡或在光台更新文件夹位置"
+  local function process(image,dir,mode,count,single)
+    local status,copy
+    if unavailable(image) then status="offline"
+    else status,copy=run_one(image,dir,mode,count) end
+    if status~="offline" then return status,copy end
+    stage="source"
+    log("unavailable")
+    if mode~="edit" or not single then return "offline" end
+    local selected=recover(image,dir)
+    if not selected then return "cancel" end
+    return run_one(selected,dir,mode,1)
+  end
   function M.run(mode, inputs)
     if busy then dt.print("光颜正在处理，请稍候"); return end
     local images = inputs or dt.gui.action_images
@@ -146,20 +195,26 @@ return function(root, python)
     local stop = false
     local job = dt.gui.create_job("光颜 · AI 人像精修",true,function() stop=true end)
     local done,skipped,failed,last,why,notice = 0,0,0,nil,nil,nil
+    local first=true
     local ok,err = pcall(function()
       for i,img in ipairs(images) do
         if stop then break end
         dt.print("光颜 · 正在处理 "..i.." / "..#images)
-        local success,status,copy=pcall(run_one,img,dir,i==1 and mode or "reuse",#images)
+        -- Offline entries cannot produce a recipe. Start with the first
+        -- available image, even when it isn't the first selected item.
+        local count=first and (#images-skipped) or #images
+        local success,status,copy=pcall(process,img,dir,first and mode or "reuse",count,#images==1)
         if not success then
           failed=failed+1
           log('failed')
           why=tostring(status):match("([^:]+)$") or tostring(status)
           dt.print_error("Guangyan: "..tostring(status))
-          if i==1 and not read(dir..'/params.json') then break end
+          if first and not read(dir..'/params.json') then break end
+        elseif status=='offline' then skipped=skipped+1; notice=offline_hint
         elseif status=='cancel' then stop=true; break
         elseif status=='skip' then skipped=skipped+1
         else done=done+1; last=copy; notice=read(dir..'/notice') or notice end
+        if status~="offline" then first=false end
         job.percent=i/#images
       end
     end)
