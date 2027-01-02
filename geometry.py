@@ -452,13 +452,15 @@ class _Flow:
         for ch in range(3):
             patch[..., ch] = cv2.multiply(patch[..., ch], multiplier, dtype=dtype)
 
-    def _integrate(self, vertical, opacity, gx, gy):
+    def _integrate(self, vertical, opacity, gx, gy, horizontal=None):
         """Exponentiate the velocity field on the coarse grid."""
         c, s = self.unit_x
+        if horizontal is None:
+            horizontal = self.u
         # Conservative bound on combined large edits.
-        opacity = opacity / np.sqrt(1 + (self.u**2 + vertical**2) / (0.16**2))
-        u = -(c * self.u - s * vertical) * opacity * (self.scale / self.mx)
-        v = -(s * self.u + c * vertical) * opacity * (self.scale / self.my)
+        opacity = opacity / np.sqrt(1 + (horizontal**2 + vertical**2) / (0.16**2))
+        u = -(c * horizontal - s * vertical) * opacity * (self.scale / self.mx)
+        v = -(s * horizontal + c * vertical) * opacity * (self.scale / self.my)
         peak = max(float(np.max(abs(np.diff(a, axis=n)))) for a in (u, v) for n in (0, 1))
         n = min(7, max(0, math.ceil(math.log2(max(1.0, peak / 0.16)))))
         u, v = u / (1 << n), v / (1 << n)
@@ -468,7 +470,83 @@ class _Flow:
             v += cv2.remap(v, xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         return u, v
 
-    def commit(self, img, protect_bg, chin_only=False):
+    def _accessory_motion(self, rim, labels, pitch):
+        """Estimate one translation per attached detail from adjacent skin only."""
+        distance, group = cv2.distanceTransformWithLabels(
+            (~rim).astype("uint8"), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_CCOMP
+        )
+        distance /= pitch
+        sample = (labels == 3) & (distance < 0.035)
+        ids = group[sample]
+        counts = np.bincount(ids, minlength=int(group.max()) + 1)
+        blend = _smooth((0.155 - distance) / 0.154) * (counts[group] > 0)
+
+        def adjust(velocity):
+            total = np.bincount(ids, weights=velocity[sample], minlength=len(counts))
+            mean = (total / np.maximum(1, counts)).astype("f")
+            offset = (mean[group] - velocity) * blend
+            # Ease into the original motion so neither end kinks the cheek.
+            return velocity + cv2.GaussianBlur(offset, (0, 0), 0.028 * pitch)
+
+        return adjust(self.u), adjust(self.v)
+
+    def _cheek_support(self, src, labels, outer, protect_skin):
+        """Feather the sampling motion at visible cheek edges, not the pixels."""
+        pitch = self.scale / min(self.mx, self.my)
+        # Find skin next to the exterior in the original portrait. Ignore
+        # segmentation edges with no corresponding change in the image.
+        radius = max(2, round(0.022 * pitch))
+        kernel = np.ones((2 * radius + 1,) * 2, np.uint8)
+        border = (outer > 0) & (outer <= 2)
+        border &= cv2.dilate((labels == 3).astype("uint8"), kernel) > 0
+        if not np.any(border):
+            return
+        thumb = cv2.resize(src, (self.w, self.h), interpolation=cv2.INTER_AREA)
+        span = cv2.morphologyEx(thumb, cv2.MORPH_GRADIENT, kernel).max(axis=2)
+        unit = 257 if src.dtype == np.uint16 else 1
+        border &= span > 6 * unit
+        if not np.any(border):
+            return
+
+        # Follow narrow bright or dark features attached to this boundary.
+        # A hoop earring can be entirely absent from the segmentation. Fading
+        # the motion halfway through it stretches the hoop into a streak.
+        lum = cv2.cvtColor(thumb, cv2.COLOR_RGB2GRAY)
+        narrow = np.maximum(
+            cv2.morphologyEx(lum, cv2.MORPH_BLACKHAT, kernel),
+            cv2.morphologyEx(lum, cv2.MORPH_TOPHAT, kernel),
+        )
+        detail = (narrow > 16 * unit) & (outer > 0) & (outer < 0.09 * pitch)
+        count, ids = cv2.connectedComponents(cv2.dilate(detail.astype("uint8"), None))
+        linked = np.zeros(count, bool)
+        linked[ids[border]] = True
+        # A long line extending out of the search band may belong to the
+        # backdrop. Only carry details contained within the band.
+        linked[ids[outer >= 0.09 * pitch]] = False
+        linked[0] = False
+        rim = linked[ids]
+
+        # Allow for uncertainty in the segmentation, then taper to zero
+        # BEFORE integrating the flow. This retains a single continuous edge
+        # even when the requested displacement is wider than the feather.
+        outside = (labels == 0) & ~rim
+        distance = cv2.distanceTransform(outside.astype("uint8"), cv2.DIST_L2, 5)
+        distance = cv2.GaussianBlur(distance, (0, 0), 1.4) / pitch
+        fade = _smooth((0.042 - distance) / 0.022)
+        nearby = cv2.distanceTransform((~(border | rim)).astype("uint8"), cv2.DIST_L2, 5)
+        # Blend with the unmodified solution only on the inside. On the
+        # background side the field must reach zero and stay there.
+        support = _smooth((0.105 - nearby / pitch) / 0.045)
+        interior = cv2.distanceTransform((labels != 0).astype("uint8"), cv2.DIST_L2, 5)
+        if protect_skin and np.any(rim):
+            u, v = self._accessory_motion(rim, labels, pitch)
+            weight = _smooth((0.21 - interior / pitch) / 0.095)
+        else:
+            u, v = self.u, self.v
+            weight = _smooth((0.105 - interior / pitch) / 0.045)
+        return support, fade, weight, u, v
+
+    def commit(self, img, protect_bg, chin_only=False, cheeks=False, protect_skin=True):
         """Inverse-warp just the ROI in strips."""
         if self.relight is None and not (np.any(self.u) or np.any(self.v)):
             return img
@@ -486,6 +564,7 @@ class _Flow:
             opacity *= _smooth(gy * self.my / pad)
         if b < h:
             opacity *= _smooth((self.h - 1 - gy) * self.my / pad)
+        correction = None
         if self.parts is not None:
             # Include a narrow ring outside the silhouette so the foreground
             # can move inwards without leaving a second outline behind.
@@ -493,7 +572,17 @@ class _Flow:
             if np.any(m):
                 outer = cv2.distanceTransform((m == 0).astype("uint8"), cv2.DIST_L2, 3)
                 opacity *= _smooth(1.25 - outer * min(self.mx, self.my) / (0.16 * self.scale))
+                if protect_bg and cheeks:
+                    correction = self._cheek_support(img[t:b, l:r], m, outer, protect_skin)
         u, v = self._integrate(self.v, opacity, gx, gy)
+        support = None
+        if correction is not None:
+            # Restrict the change to the silhouette. The integration step
+            # count depends on the maximum gradient anywhere in the field.
+            support, fade, weight, horizontal, vertical = correction
+            edge_u, edge_v = self._integrate(vertical, opacity * fade, gx, gy, horizontal)
+            u += weight * (edge_u - u)
+            v += weight * (edge_v - v)
         if self.jaw_boost is not None:
             # The integration step count depends on the global peak. Blend
             # the two maps locally so a stronger center cannot shift either
@@ -515,18 +604,16 @@ class _Flow:
         for j in range(0, rh, rows):
             last = min(j + rows, rh)
             row = np.arange(j, last, dtype="f")[:, None]
+            transform = np.array(
+                [
+                    [1 / self.mx, 0, 0.5 / self.mx - 0.5],
+                    [0, 1 / self.my, (j + 0.5) / self.my - 0.5],
+                ],
+                "f",
+            )
+            flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
             field = cv2.warpAffine(
-                off,
-                np.array(
-                    [
-                        [1 / self.mx, 0, 0.5 / self.mx - 0.5],
-                        [0, 1 / self.my, (j + 0.5) / self.my - 0.5],
-                    ],
-                    "f",
-                ),
-                (rw, last - j),
-                flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
-                borderMode=cv2.BORDER_REPLICATE,
+                off, transform, (rw, last - j), flags=flags, borderMode=cv2.BORDER_REPLICATE
             )
             field[:, :, 0] += col
             field[:, :, 1] += row
@@ -545,7 +632,20 @@ class _Flow:
                 if self.relight is not None:
                     self._apply_jaw_gain(field, warped, excluded)
             if self.parts is not None and protect_bg and not chin_only:
-                _lock_background(src, warped, self.parts, field, j, self.scale)
+                alpha = None
+                if support is not None:
+                    alpha = cv2.warpAffine(
+                        support, transform, (rw, last - j), flags=flags, borderMode=cv2.BORDER_REPLICATE
+                    )
+                # Retain the single cubic sample along the cheek. The hard
+                # lock remains active on unrelated contours.
+                locked = warped.copy() if alpha is not None and np.any(alpha) else warped
+                _lock_background(src, locked, self.parts, field, j, self.scale)
+                if locked is not warped:
+                    cv2.copyTo(locked, (alpha == 0).view("uint8"), warped)
+                    mix = (alpha > 0) & (alpha < 1)
+                    a = alpha[mix, None]
+                    warped[mix] = np.rint(warped[mix] * a + locked[mix] * (1 - a))
             pending.append((j, last, warped))
             while pending and (last == rh or pending[0][1] <= last - margin):
                 first, stop, pixels = pending.popleft()
@@ -690,7 +790,13 @@ def _face(img, f, a, parts, jaw_points=None):
     brush(q[0], 0.16, 0.064, dy=-0.017 * a["upper_lip"])
     brush(q[17], 0.16, 0.064, dy=0.017 * a["lower_lip"])
     chin_only = not any(a[k] for k in FACE_KEYS if k not in JAW_KEYS)
-    flow.commit(img, a["protect_bg"], chin_only)
+    cheeks = any(
+        a[k] for k in (
+            "auto_face", "slim", "v_face", "jaw", "contour", "cheekbone",
+            "left_face", "right_face", "lift", "jaw_lift", "cheek_lift",
+        )
+    )
+    flow.commit(img, a["protect_bg"], chin_only, cheeks, a["protect_skin"])
 
 
 def _body(img, pose, a, parts):
@@ -820,6 +926,7 @@ def apply(img, faces, poses, p):
     parts = p.get("_parts")
     a["jaw_tone_only"] = bool(p.get("jaw_tone_only", False))
     a["protect_bg"] = bool(p.get("protect_bg", True))
+    a["protect_skin"] = bool(p.get("protect_skin", True))
     if parts is not None and parts.shape != img.shape[:2]:
         parts = cv2.resize(parts, img.shape[1::-1], interpolation=cv2.INTER_NEAREST)
     result = img.copy()

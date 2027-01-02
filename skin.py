@@ -200,7 +200,17 @@ class _Region:
         return a
 
 
-def _masks(r, y, cr, cb, parts):
+def _skin_mean(plane, weight, sigma):
+    """Normalise by contributing skin only, including for fine detail."""
+    total = _blur(weight, sigma)
+    # No eligible neighbours means no colour correction. Zero-weight
+    # targets must also stay out of subsequent nonlinear filters.
+    return np.divide(
+        _blur(plane * weight, sigma), total, out=np.zeros_like(plane), where=total > 1e-5
+    )
+
+
+def _masks(r, y, cr, cb, parts, protect=True):
     oval = r.poly(OVAL, 0.018)
     edge = r.poly(LIPS, 0.011, 0.034)
     for top, bottom, brow, _ in EYES:
@@ -214,7 +224,7 @@ def _masks(r, y, cr, cb, parts):
     sample = allowed > 0.82
     if parts is not None:
         face = parts == 3
-        if np.count_nonzero(face & sample) > 0.17 * np.count_nonzero(sample):
+        if protect or np.count_nonzero(face & sample) > 0.17 * np.count_nonzero(sample):
             # Feather inward: avoid colour correction outside the semantic
             # mask, including along the edges of glasses and the hairline.
             allowed *= face * _rise(_blur(face.astype(np.float32), r.unit * 0.009), 0.43, 0.97)
@@ -229,8 +239,15 @@ def _masks(r, y, cr, cb, parts):
     allowed *= 1.0 - 0.94 * _rise(chroma, 17**2, 45**2)
     # Suppress thin dark hair, spectacle frames and high-contrast boundaries.
     allowed *= _rise(y, med * 0.20, med * 0.64)
-    fine = abs(y - _blur(y, max(0.7, r.unit * 0.006)))
-    allowed *= 1.0 - 0.9 * _rise(fine, 19, 53)
+    sigma = max(0.7, r.unit * 0.006)
+    if protect:
+        # Thin frames and strands can be smaller than a segmentation cell.
+        allowed *= 1 - _rise(chroma, 37**2, 45**2)
+        fine = abs(y - _skin_mean(y, allowed, sigma))
+        allowed *= 1.0 - _rise(fine, 19, 53)
+    else:
+        fine = abs(y - _blur(y, sigma))
+        allowed *= 1.0 - 0.9 * _rise(fine, 19, 53)
     return oval, allowed, m_cr, m_cb
 
 
@@ -347,10 +364,12 @@ def _skin(s, r, mask, m_cr, m_cb, y, cr, cb, delta):
         # Avoid pulling lashes, lips, hair or background colour into the skin.
         a = a.astype(np.float32, copy=False)
         sig = max(0.65, unit * scale)
+        if s["protect_skin"]:
+            return _skin_mean(a, mask, sig)
         return _blur(mask * a, sig) / np.maximum(0.001, _blur(mask, sig))
 
     if s["smooth"] or s["texture"]:
-        micro = y - _blur(y, max(0.6, unit * 0.0028))
+        micro = y - (avg(y, 0.0028) if s["protect_skin"] else _blur(y, max(0.6, unit * 0.0028)))
         if s["smooth"]:
             d = avg(y, 0.013) - y
             # Keep fine pore texture; smooth most strongly across mid frequencies.
@@ -368,7 +387,9 @@ def _skin(s, r, mask, m_cr, m_cb, y, cr, cb, delta):
             d = avg(y, 0.018) - y
             red = _rise(-cr_diff, 3.2, 11)
             speck = _rise(d, 6, 21) * (1.0 - _rise(d, 27, 55))
-            spot = _blur(np.maximum(red, speck), max(0.5, unit * 0.002)) * s["blemish"]
+            spots = np.maximum(red, speck)
+            spot = avg(spots, 0.002) if s["protect_skin"] else _blur(spots, max(0.5, unit * 0.002))
+            spot *= s["blemish"]
             add(spot * np.clip(d, -14, 28) * 0.88)
             chroma_mix += (1.0 - chroma_mix) * spot
         colour(chroma_mix * cr_diff, (1.403, -0.714, 0))
@@ -416,7 +437,7 @@ def _skin(s, r, mask, m_cr, m_cb, y, cr, cb, delta):
                 add(a * np.clip(avg(y, 0.049) - y, -18.0, 25.0) * 0.85)
                 w += a
         # A black top-hat finds narrow dark troughs, not broad shadows.
-        base = _blur(y, max(0.55, unit * 0.0023))
+        base = avg(y, 0.0023) if s["protect_skin"] else _blur(y, max(0.55, unit * 0.0023))
         rad = max(1, round(unit * 0.011))
         kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (2 * rad + 1, 2 * rad + 1))
         valley = cv.morphologyEx(base, cv.MORPH_CLOSE, kernel) - base
@@ -567,9 +588,21 @@ def _face(result, face, s, parts):
         del continuous
         cr += 127.5
         cb += 127.5
-    oval, mask, m_cr, m_cb = _masks(r, y, cr, cb, seg)
+    skin_parts = seg
+    if scale < 1 and s["protect_skin"] and seg is not None:
+        # A reduced RGB pixel can cover skin and a wire or hair. Reject
+        # mixed footprints before estimating colour or texture, not after.
+        coverage = cv.resize(
+            (parts[y0:y1, x0:x1] == 3).astype("uint8") * 255,
+            roi.shape[1::-1], interpolation=cv.INTER_AREA,
+        )
+        skin_parts = np.where(coverage == 255, seg, np.uint8(0))
+    oval, mask, m_cr, m_cb = _masks(r, y, cr, cb, skin_parts, s["protect_skin"])
     delta = np.zeros(roi.shape, np.float32)
     _skin(s, r, mask, m_cr, m_cb, y, cr, cb, delta)
+    if scale < 1 and s["protect_skin"] and skin_parts is not None:
+        # Inward guard for the bilinear footprint when expanding corrections.
+        delta[cv.erode((skin_parts == 3).astype("uint8"), None) == 0] = 0
     if any(s[k] for k, *_ in GROUPS["眼妆"]):
         _eyes(s, r, mask, y, cr, cb, delta)
     if any(s[k] for k in ("lip", "lip_tone", "gloss", "teeth")):
@@ -649,6 +682,7 @@ def apply(img, faces, poses, p):
     """Apply selected face controls and optional image-wide hair/body controls."""
     s = {k: min(hi, max(lo, float(p.get(k, 0)))) * 0.01 for k, (lo, hi) in LIMITS.items()}
     parts = p.get("_parts")
+    s["protect_skin"] = bool(p.get("protect_skin", True))
     if parts is not None and parts.shape != img.shape[:2]:
         parts = cv.resize(parts, img.shape[1::-1], interpolation=cv.INTER_NEAREST)
     do_face = len(faces) > 0 and any(s[k] for k in FACE_KEYS)

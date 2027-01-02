@@ -129,6 +129,19 @@ def check_jaw_editor(s):
     assert control("仅淡化重影").get_active() and s.params == saved
     control("仅淡化重影").clicked()
     assert s.params == {"double_chin": 35, "chin_fat": 65}
+    assert control("AI 非皮肤保护").get_active()
+    control("AI 非皮肤保护").clicked()
+    assert s.params["protect_skin"] is False and control("背景保护").get_active()
+    s.nav["肤质精修"].set_active(True)
+    assert not control("AI 非皮肤保护").get_active()
+    s.undo()
+    assert control("AI 非皮肤保护").get_active()
+    s.redo()
+    assert not control("AI 非皮肤保护").get_active()
+    s.reset_group()
+    assert "protect_skin" not in s.params and control("AI 非皮肤保护").get_active()
+    s.nav["面部重塑"].set_active(True)
+    assert control("AI 非皮肤保护").get_active()
     c.fit()
     print("Jaw handles, tone-only mode, zoom, drag, undo, redo, preset privacy and resets passed.")
 

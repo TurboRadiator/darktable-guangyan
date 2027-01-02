@@ -346,6 +346,79 @@ def measure_fold(angle, occluded=False):
     return np.vstack((widths, broad[:, 1], combined[:, 1]))
 
 
+def check_slim_boundary():
+    """A coarse segmentation must not leave the original cheek behind."""
+    y, x = np.indices((480, 640), dtype="f")
+    distance = np.minimum(x, 640 - x) - (128.25 + 0.36 * (y - 128))
+    alpha = np.clip(0.5 + distance / 3, 0, 1)
+    sky = np.float32([51000, 55000, 59000])
+    skin = np.float32([33000, 22000, 16500])
+    rgb = np.rint(sky + alpha[..., None] * (skin - sky)).astype("u2")
+    # Red carries background detail. Green measures coverage independently.
+    rgb[..., 0] += (x % 11 * 200).astype("u2")
+    mask = (alpha[2::4, 2::4] >= 0.5).astype("u1") * 3
+    face = np.tile(np.float32([320, 208]), (478, 1))
+    face[[10, 152, 33, 263, 234, 454]] = [
+        [320, 5], [320, 460], [230, 125], [410, 125], [128, 128], [512, 128]
+    ]
+    face[[132, 172, 361, 397]] = [[148, 180], [193, 308], [492, 180], [447, 308]]
+
+    def profile(image):
+        # Follow each scanline from the sky into the face on both sides.
+        rows = image[184:302, :, 1].astype("f")
+        edges = np.stack((rows[:, :280], rows[:, ::-1][:, :280]))
+        return np.clip((sky[1] - edges) / (sky[1] - skin[1]), 0, 1)
+
+    far = distance < -30
+    src = profile(rgb)
+    for level, minimum in ((12, 2), (65, 10)):
+        params = dict(slim=level, _parts=mask)
+        free = geometry.apply(rgb, [face], [], dict(params, protect_bg=False))
+        locked = geometry.apply(rgb, [face], [], dict(params, protect_bg=True))
+        assert np.any(free[far] != rgb[far]) and np.array_equal(locked[far], rgb[far])
+        # Integrating coverage gives subpixel displacement. Check both the
+        # intended slimming and row-to-row stair steps in the new outline.
+        p = profile(locked)
+        shift = (src - p).sum(axis=2)
+        expected = (src - profile(free)).sum(axis=2)
+        assert np.all(np.median(shift, axis=1) > minimum), ("lost slimming", level)
+        error = np.percentile(abs(shift - expected), 95, axis=1)
+        steps = np.percentile(abs(np.diff(shift, n=2, axis=1)), 95, axis=1)
+        # A second edge can cancel out in the integral. The transition from
+        # background to skin should also be monotone up to interpolation noise.
+        reverse = np.maximum(0, -np.diff(p, axis=2)).sum(axis=2)
+        ghost = np.percentile(reverse, 95, axis=1)
+        assert np.all(error < 0.75), ("slim edge displaced", level, error)
+        assert np.all(steps < 0.45), ("jagged slim edge", level, steps)
+        assert np.all(ghost < 0.10), ("residual cheek outline", level, ghost)
+
+    # A thin hoop meets the cheek at both ends but is missing from the mask.
+    # It may move with the face. Check continuity and the enclosed gap, not its position.
+    wire = np.clip(1.65 - abs(np.hypot(distance, y - 244) - 24), 0, 1)
+    wire *= (x < 320) & (distance <= 1)
+    hoop = np.rint(rgb * (1 - 0.94 * wire[..., None])).astype("u2")
+
+    def gap_area(image):
+        green = image[196:292, 100:240, 1]
+        assert cv.connectedComponents((green < 15500).astype("u1"))[0] == 2, "broken hoop"
+        # The largest bright region is the sky outside the hoop.
+        stats = cv.connectedComponentsWithStats((green > 38500).astype("u1"), connectivity=4)[2]
+        return sorted(stats[1:, cv.CC_STAT_AREA])[-2] if len(stats) >= 3 else 0
+
+    area = gap_area(hoop)
+    settings = dict(slim=65, _parts=mask, protect_bg=True)
+    a = geometry.apply(hoop, [face], [], dict(settings, protect_skin=False))
+    b = geometry.apply(hoop, [face], [], settings)
+    assert not np.array_equal(a, b)
+    # Measure distance from the combined silhouette, including the wire.
+    sky_only = ((alpha == 0) & (wire == 0)).astype("uint8")
+    far_sky = cv.distanceTransform(sky_only, cv.DIST_L2, 5) > 30
+    for moved in (a, b):
+        assert 0.8 * area < gap_area(moved) < 1.2 * area, "hoop detached or stretched"
+        assert np.array_equal(moved[far_sky], hoop[far_sky])
+        assert np.median((profile(hoop) - profile(moved)).sum(axis=2)) > 10, "pinned cheek"
+
+
 def check_selection():
     """A correction must follow the person across target and resolution changes."""
     shape = np.zeros((478, 2), "f")
@@ -389,6 +462,7 @@ def main(samples):
     controls = {key: (lo, hi, default) for key, _, lo, hi, default in geometry.GROUPS["面部重塑"]}
     assert controls["chin_fat"] == (0, 100, 0)
     check_selection()
+    check_slim_boundary()
     front = measure_fold(0)
     for angle in (-20, 20):
         assert np.allclose(measure_fold(angle), front, atol=0.003)

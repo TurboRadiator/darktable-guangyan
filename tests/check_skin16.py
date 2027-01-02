@@ -84,6 +84,43 @@ def sub_code_texture(portrait):
     print("Sub-code checkerboard: smoothing reduced contrast, warp moved detail, background intact")
 
 
+def protected_sampling(portrait):
+    """Recolour only labelled obstructions, leaving the skin signal identical."""
+    face = portrait[1][0]
+    face = face - face[[10, 152]].mean(axis=0) + 145
+    labels = np.full((290, 290), 3, np.uint8)
+    for label, cheek in ((1, 205), (5, 425)):  # a strand of hair and an accessory
+        x, y = np.rint(face[cheek]).astype(int)
+        labels[y - 15 : y + 15, x - 1 : x + 2] = label
+    lines = labels != 3
+    near = ~lines & (cv.dilate(lines.astype(np.uint8), np.ones((13, 13), np.uint8)) > 0)
+    yy, xx = np.indices(labels.shape)
+    detail = np.where((xx + yy // 2) % 3 == 0, -3000, 1500)
+    base = (np.array([42093, 34502, 30481]) + detail[..., None]).astype(np.uint16)
+
+    def sample(hair, accessory):
+        frame = base.copy()
+        frame[labels == 1], frame[labels == 5] = hair, accessory
+        frame.flags.writeable = False
+        return frame, [face], [], labels
+
+    dark, bright = [1546, 3188, 6501], [57825, 62042, 64065]
+    a, b = sample(dark, bright), sample(bright, dark)
+    for key in ("smooth", "texture", "wrinkle", "even_skin", "blemish"):
+        params = {key: 85}
+        left, right = apply(skin, a, params), apply(skin, b, params)
+        for out, src in ((left, a[0]), (right, b[0])):
+            assert np.array_equal(out[lines], src[lines]), key
+            assert np.mean(cv.absdiff(out, src)[near] > 128) > 0.1, key
+        # Within six pixels of either line, allow at most 1/4 of an 8-bit step.
+        leak = cv.absdiff(left, right)[near].max()
+        assert leak <= 64, (key, leak)
+        if key == "smooth":
+            assert np.array_equal(left, apply(skin, a, dict(params, protect_skin=True)))
+            assert not np.array_equal(left, apply(skin, a, dict(params, protect_skin=False)))
+    print("Hair and accessories unchanged, neighbouring skin isolated from their colours")
+
+
 def check_strips():
     # A whole-frame uniform flow has an analytical inverse field. Compare
     # against one unstriped remap, including the rows across strip boundaries.
@@ -132,6 +169,7 @@ def main(samples):
     one_code(geometry, portrait, dict(head_size=50, double_chin=65, slim=32))
     one_code(geometry, pose, dict(body_slim=35, posture=32))
     sub_code_texture(portrait)
+    protected_sampling(portrait)
     check_strips()
     large_crop(portrait)
 

@@ -450,7 +450,8 @@ class Studio:
                 "输入标定": ["input_mode"],
                 "滤镜": ["look"],
                 "胶片与相机": ["profile", "cube_path"],
-                "面部重塑": ["protect_bg", "jaw_points", "jaw_tone_only"],
+                "肤质精修": ["protect_skin"],
+                "面部重塑": ["protect_bg", "protect_skin", "jaw_points", "jaw_tone_only"],
                 "文字与贴纸": ["sticker", "caption"],
                 "换背景与追色": ["palette", "background"],
                 "局部画笔": ["strokes"],
@@ -919,6 +920,24 @@ class Studio:
             self.profile_panel()
             self.panel.show_all()
             return
+        if name == "面部重塑":
+            self.jaw_panel()
+            if self.jaw_editing:
+                self.panel.show_all()
+                return
+            protect = Gtk.CheckButton(label="背景保护")
+            protect.set_active(p.get("protect_bg", True))
+            protect.connect("toggled", lambda w: self.set("protect_bg", w.get_active()))
+            self.panel.add(protect)
+        if name in ("肤质精修", "面部重塑"):
+            protect = Gtk.CheckButton(label="AI 非皮肤保护")
+            protect.set_active(p.get("protect_skin", True))
+            protect.connect("toggled", lambda w: self.set("protect_skin", w.get_active()))
+            self.panel.add(protect)
+            if name == "肤质精修":
+                self.note("磨皮、匀肤和淡纹取样时跳过识别到的头发、配饰和背景。与面部重塑共用此开关。")
+            else:
+                self.note("开启背景保护时，AI 可让贴脸耳饰随脸颊整体移动。关闭 AI 可对比连续形变，也会切换肤质取样。")
         if name == "面部光影":
             self.note("补光覆盖整张脸。建议先调 10 至 25，再微调颧骨和鼻影。")
         if name == "唇颊与牙齿":
@@ -937,16 +956,6 @@ class Studio:
                     0,
                 )
             self.panel.add(row)
-        if name == "面部重塑":
-            self.jaw_panel()
-            if self.jaw_editing:
-                self.panel.show_all()
-                return
-            protect = Gtk.CheckButton(label="背景保护")
-            protect.set_active(p.get("protect_bg", True))
-            protect.connect("toggled", lambda w: self.set("protect_bg", w.get_active()))
-            self.panel.add(protect)
-            self.note("小头、瘦脸时固定识别到的背景。请放大检查头发边缘和颈部。")
         if name == "一键预设":
             self.note("选用配方后仍能逐项微调。新配方会替换当前调节，保留画笔、下颌锚点和选脸。")
             grid = Gtk.Grid(column_homogeneous=True, column_spacing=7, row_spacing=7)
