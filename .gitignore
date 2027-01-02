@@ -28,3 +28,6 @@ __pycache__/
 *.cube
 /looks-output/
 /tools/*/generated/
+
+# Local, verified updates installed alongside the checkout.
+/.guangyan-updates/

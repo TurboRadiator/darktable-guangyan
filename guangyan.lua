@@ -1,5 +1,5 @@
 -- Guangyan. Load from the user's luarc. No external-editor or host privileges.
-return function(root, python)
+return function(root, python, worker_only)
   local dt = require "darktable"
   local name = "guangyan"
   local busy, installed = false, false
@@ -7,7 +7,7 @@ return function(root, python)
   local windows = dt.configuration.running_os == "windows"
   local config = dt.configuration.config_dir
   local stage = "start"
-  local run = ""
+  local run = worker_only or ""
   local function log(status, code)
     -- Only constant stage/status values and numbers. No file names or errors.
     pcall(function()
@@ -60,7 +60,7 @@ return function(root, python)
     return s
   end
   local function cleanup(dir)
-    for _, file in ipairs({'input.png','source','config','result','params.json','error','skip','catalog','notice','chosen'}) do
+    for _, file in ipairs({'input.png','source','config','result','params.json','error','skip','catalog','notice','chosen','active'}) do
       os.remove(dir..'/'..file)
     end
     if windows then
@@ -176,22 +176,40 @@ return function(root, python)
     if not selected then return "cancel" end
     return run_one(selected,dir,mode,1)
   end
+  -- The installed panel owns the job. A versioned worker supplies the
+  -- processing functions without installing duplicate buttons or shortcuts.
+  if worker_only then return process end
+  local function select_worker(dir)
+    stage="update"
+    local code=execute("gy_update.py",{dir,config})
+    if code~=0 then error("update unavailable") end
+    local key=read(dir.."/active")
+    if not key then return process end
+    assert(#key==64 and key:match("^[0-9a-f]+$"))
+    local folder=root.."/.guangyan-updates/"..key
+    local worker=dofile(folder.."/guangyan.lua")(folder,python,run)
+    assert(type(worker)=="function")
+    return worker
+  end
   function M.run(mode, inputs)
     if busy then dt.print("光颜正在处理，请稍候"); return end
     local images = inputs or dt.gui.action_images
     if #images==0 then dt.print("请先选择照片"); return end
+    busy=true
     stage="job"
     run=string.format("%x-%08x",os.time(),math.random(0,0x7fffffff))
     local dir=dt.configuration.tmp_dir.."/guangyan-"..run
     -- Atomic private mkdir. A collision fails closed and never reuses a job.
     local created,code=pcall(execute,"gy_job.py",{"create",dir})
     if not created or code~=0 then
+      busy=false
       log("failed",code)
       dt.print("光颜无法启动 Python 或创建临时目录，请查看 guangyan-launch.log")
       return
     end
     log("ok")
-    busy = true
+    local selected,worker=pcall(select_worker,dir)
+    if not selected then log("fallback");worker=process end
     local stop = false
     local job = dt.gui.create_job("光颜 · AI 人像精修",true,function() stop=true end)
     local done,skipped,failed,last,why,notice = 0,0,0,nil,nil,nil
@@ -203,7 +221,7 @@ return function(root, python)
         -- Offline entries cannot produce a recipe. Start with the first
         -- available image, even when it isn't the first selected item.
         local count=first and (#images-skipped) or #images
-        local success,status,copy=pcall(process,img,dir,first and mode or "reuse",count,#images==1)
+        local success,status,copy=pcall(worker,img,dir,first and mode or "reuse",count,#images==1)
         if not success then
           failed=failed+1
           log('failed')

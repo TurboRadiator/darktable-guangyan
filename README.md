@@ -6,13 +6,17 @@
 
 人像精修　·　胶片与相机模拟　·　16 位副本　·　批量处理
 
-[安装](#安装)　／　[第一张照片](#第一张照片)　／　[下颌线微调](#下颌线微调)　／　[导出与隐私](#导出与隐私)　／　[English](#english-quick-start)
+[安装](#安装)　／　[第一张照片](#第一张照片)　／　[检查更新](#检查更新)　／　[下颌线微调](#下颌线微调)　／　[导出与隐私](#导出与隐私)　／　[English](#english-quick-start)
 
 </div>
 
 先在 darktable 暗房调好曝光和白平衡，再打开光颜处理肤质、脸型、体态和色彩。保存时，光颜在原片旁写入全尺寸副本，darktable 自动导入副本并将它与原片分组，沿用原片的星级。**原片保持不变，照片在本机处理。**
 
 Guangyan brings offline portrait editing and batch processing to darktable. The interface is in Simplified Chinese. [English quick start](#english-quick-start)
+
+**v0.5.12 · 启动前检查更新**
+
+打开工作台或使用一键自然精修时，光颜会先向 GitHub 查询版本。有新版时可以查看更新说明，选择 **立即更新** 或 **暂不更新**。安装成功后，当前操作直接使用新版。离线也能继续修图。[检查方式与回退步骤](#检查更新)
 
 **v0.5.11 · 瘦脸边缘与耳饰保护**
 
@@ -70,7 +74,7 @@ Guangyan brings offline portrait editing and batch processing to darktable. The 
 | Windows x64 | 安装 Miniforge3 后打开 `native\install-windows.cmd` |
 | macOS 15+ · Apple 芯片 | 安装 arm64 Miniforge3 后运行 `bash native/install-macos.command` |
 
-原生版的依赖、安装、自检、路径和已测范围详见 [Windows / macOS 说明](native/README.md)。桌面集成在 Linux 实测。三种版本均需 darktable 启用 Lua。升级后请完整退出并重新打开 darktable。
+原生版的依赖、安装、自检、路径和已测范围详见 [Windows / macOS 说明](native/README.md)。桌面集成在 Linux 实测。三种版本均需 darktable 启用 Lua。首次安装或手动更换基础版本后，请完整退出并重新打开 darktable。
 
 ### Linux Flatpak
 
@@ -192,6 +196,27 @@ exiftool -config guangyan.config -b -XMP-guangyan:RawMetadata "/path/to/DSC01234
 
 ## 更新与卸载
 
+### 检查更新
+
+从 v0.5.12 开始，选中照片后每次打开光颜工作台（含快捷键）或使用一键自然精修，插件会先读取 [GitHub 主分支的版本清单](release.json)。按主、次、修订版本号比较。一个批次只检查一次，整批使用同一版本。只打开 darktable 或拖动参数不会触发请求。
+
+| 情况 | 光颜的处理方式 |
+|---|---|
+| 已是最新版，或 GitHub 暂时不可用 | 继续编辑。版本查询最多等待约 2.5 秒。 |
+| 有新版本 | 显示当前版本、新版本和更新说明。按回车、关闭窗口或点「暂不更新」都沿用当前版本，下次启动再检查。 |
+| 点「立即更新」 | 从同一公开仓库下载源码包，核对运行文件的 SHA-256、版本号和依赖清单。全部通过后切换版本，继续处理选中的照片。 |
+| 下载、校验或写入失败 | 提示后继续使用当前版本。若新版需要新的运行环境，按下方手动更新步骤重新安装依赖。 |
+
+**联网范围。** 检查只请求 `raw.githubusercontent.com` 上的公开清单，同意后才从 `codeload.github.com` 下载。请求不附带照片、文件名、位置、配方或日志，无需 GitHub 登录。版本清单和源码来自同一仓库，校验用于检查下载内容是否与提示的版本一致。
+
+**完全离线。** 在 darktable 的用户配置目录（与 `luarc` 同级）创建空文件 `guangyan-no-update` 即可停用查询，移走该文件即可恢复。也可在启动 darktable 前设置环境变量 `GUANGYAN_NO_UPDATE=1`。两种方式都保留已安装的更新。
+
+**查看版本与回退。** 打开工作台的「诊断日志」查看运行版本。更新保存在插件目录的 `.guangyan-updates/` 中，沿用基础安装的运行库、模型和本地 LUT，保留原始代码、Git 工作区和个人配方。若要回到基础版本，退出 darktable，将 `.guangyan-updates/current` 改名为 `current.bak`，下次选择「暂不更新」。改回原名即可重新使用该更新。基础版本达到或超过已下载版本时，优先使用基础版本。
+
+### 手动更新与卸载
+
+v0.5.11 及更早的安装需要手动升级一次。自动更新覆盖工作台和图像处理代码，基础启动器、更新器和运行环境仍由安装器维护。`--verify` 检查基础安装，启动时另行检查已下载版本。
+
 以下命令供 Linux Flatpak 版使用。原生版请用各自的安装入口和[维护选项](native/README.md)。
 
 安装器在当前用户的 `~/.var/app/org.darktable.Darktable/config/darktable/luarc` 中管理一段启动代码。修改已有文件前会在同一目录备份。如果使用自定义配置目录，安装、检查和卸载时都要用 `--config` 指定同一目录。
@@ -200,6 +225,7 @@ exiftool -config guangyan.config -b -XMP-guangyan:RawMetadata "/path/to/DSC01234
 
 ```bash
 git pull --ff-only
+python3 install.py
 python3 install.py --verify
 ```
 
@@ -226,6 +252,20 @@ python3 install.py --verify
 
 ## 测试与项目资料
 
+<details>
+<summary>维护者如何发布可检测的更新</summary>
+
+在 `gy_log.py` 中提高 `VERSION`（如 `0.5.13`），将新增运行文件加入 Git，在项目根目录执行以下命令。说明限制在 280 字以内。把 `release.json` 和对应代码一起提交到 `main`。仅推送同一版本号的修改不会触发升级。
+
+```bash
+python3 -B tools/release.py "本次更新的主要变化"
+python3 -I -B tests/check_update.py
+```
+
+更新器只安装 `gy_update.py` 中允许的运行文件。新增目录、修改启动协议或变更依赖时，先检查旧版启动器的兼容性，必要时发布手动升级指引。
+
+</details>
+
 [验证记录](TESTING.md) 列出了回归测试、运行方法和公开样片来源。项目在两张 Sony α7R ARW 上分别导出 16 位 PNG 和 TIFF。关闭调整时，4 份副本的 RGB 像素都与各自收到的显影图逐值一致。这项测试覆盖这两张照片的显影和导出流程，其他相机的完整 RAW 流程仍待验证。
 
 [Lua 面板](guangyan.lua) 负责从 darktable 导出和导回照片。[工作台](studio.py) 提供预览和参数编辑。[人像检测](vision.py) 使用 MediaPipe，[渲染引擎](engine.py) 使用 OpenCV、NumPy 和 Pillow 处理图像，[导出模块](export_copy.py) 负责保存和回读校验。
@@ -233,6 +273,8 @@ python3 install.py --verify
 光颜按 [GPL-3.0-or-later](LICENSE) 发布。[第三方说明](THIRD_PARTY.md) 列出了依赖、模型、测试素材及各自的许可。功能设计参考了[醒图的公开产品说明](https://apps.apple.com/cn/app/id1500526240?platform=mac)。本项目独立开发，与该产品无官方合作关系，不包含其代码、专属色表或会员素材。
 
 ## English quick start
+
+**Updates since v0.5.12.** Opening the editor or starting a quick batch checks the public GitHub manifest once. Only **立即更新** downloads and activates an update. **暂不更新**, Enter or closing the prompt keeps the current version. Editing works offline. Create an empty `guangyan-no-update` file next to darktable’s `luarc` to disable checks. Older installations need one manual upgrade.
 
 For **Windows x64** or **macOS 15+ on Apple Silicon**, install Miniforge3 and use the [native launcher](native/README.md) for your system. Run `native\install-windows.cmd` on Windows or `bash native/install-macos.command` on macOS. Append `--verify` to check the installation or `--diagnose` for offline diagnostics. See [test coverage](TESTING.md) for platform limitations.
 

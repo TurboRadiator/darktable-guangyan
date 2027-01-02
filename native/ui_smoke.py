@@ -6,6 +6,7 @@ from unittest.mock import patch
 import json
 import os
 import tempfile
+import threading
 import sys
 import traceback
 
@@ -27,6 +28,51 @@ import numpy as np
 from vision import Analysis
 import gy_log
 from main import locate_photo
+import gy_update_ui
+
+
+def check_update_dialogs():
+    response = Gtk.ResponseType
+    note = "更新 <b>滤镜</b> & 修复预览"
+    run = Gtk.MessageDialog.run
+
+    def answer(dialog):
+        assert not dialog.props.secondary_use_markup and note in dialog.props.secondary_text
+        if dialog.props.message_type == Gtk.MessageType.QUESTION:
+            assert dialog.get_default_widget().get_label() == "暂不更新"
+            assert "TurboRadiator/darktable-guangyan" in dialog.props.secondary_text
+            assert dialog.get_widget_for_response(response.ACCEPT).get_label() == "立即更新"
+        GLib.idle_add(dialog.response, choice)
+        return run(dialog)
+
+    with patch.object(Gtk.MessageDialog, "run", answer):
+        for choice in (response.CANCEL, response.DELETE_EVENT, response.ACCEPT):
+            accepted = gy_update_ui.confirm("0.5.9", "0.5.10", note)
+            assert accepted is (choice == response.ACCEPT)
+        choice = response.OK
+        gy_update_ui.failed(note)
+
+    ready = threading.Event()
+
+    def download():
+        assert threading.current_thread() is not threading.main_thread()
+        assert ready.wait(5), "GTK loop blocked during installation"
+        return "installed"
+
+    GLib.timeout_add(150, ready.set)
+    assert gy_update_ui.install(download) == "installed"
+    error = OSError("test failure")
+
+    def fail():
+        raise error
+
+    try:
+        gy_update_ui.install(fail)
+    except OSError as exc:
+        assert exc is error
+    else:
+        raise AssertionError("Update error was swallowed")
+    print("Explicit update consent, plain text, responsive download and failure handling passed.")
 
 
 def check_source_recovery(folder):
@@ -151,6 +197,7 @@ def smoke(config):
         print("::warning::No graphical session. The GTK window test did not run.")
         return
     gy_log.setup(config)
+    check_update_dialogs()
     check_source_recovery(config)
     gy_log.event("editor", "begin")
     y, x = np.mgrid[0:256, 0:384]

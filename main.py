@@ -16,9 +16,11 @@ if __name__ == "__main__" and os.name != "nt" and sys.getfilesystemencoding() !=
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
+from gy_paths import BASE
+
 NATIVE = sys.platform in ("win32", "darwin")
 if not NATIVE:
-    sys.path.insert(1, str(ROOT / "lib"))
+    sys.path.insert(1, str(BASE / "lib"))
 import gy_log
 
 

@@ -1,10 +1,11 @@
 """One local MediaPipe session per worker. No network or image telemetry."""
 
-from pathlib import Path
 import cv2 as cv
 import numpy as np
 
-MODEL = Path(__file__).resolve().parent / "models"
+from gy_paths import BASE
+
+MODEL = BASE / "models"
 
 
 def scaled(rgb, side):

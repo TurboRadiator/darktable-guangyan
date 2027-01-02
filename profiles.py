@@ -10,7 +10,9 @@ import json
 import gy_log
 import lut3d
 
-LOCAL = Path(__file__).resolve().parent / "local_profiles"
+from gy_paths import BASE
+
+LOCAL = BASE / "local_profiles"
 # Local research outputs are optional. Never silently substitute a different
 # transform when a saved recipe references an unavailable table.
 LOCAL_NAMES = {

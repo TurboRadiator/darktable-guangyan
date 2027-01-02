@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory() as temp:
     run(*args)
     run(*args, "--verify")
     run("tests/check_platform.py", temp)
+    run("tests/check_update.py", temp)
     run("tests/check_calibration.py")
     run("tests/check_contour.py", "--synthetic")
     run("native/ui_smoke.py")
